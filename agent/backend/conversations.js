@@ -12,6 +12,8 @@ const stages = {
 
 
 const pageSize = 40;
+const taskPageSize = 50;
+const terminalPhases = new Set(['completed', 'canceled', 'failed']);
 
 export function createConversations({ store, device, runTurn, catalog, mode, modelName }) {
   const busyChats = new Set();
@@ -22,6 +24,25 @@ export function createConversations({ store, device, runTurn, catalog, mode, mod
     const session = await store.get(id);
     if (!session) throw problem(404, '会话不存在。');
     return session;
+  }
+
+  async function closeChat(id, archive) {
+    if (busyChats.has(id)) throw problem(409, '本会话正在处理消息，请稍后再试。');
+    busyChats.add(id);
+    try {
+      const session = await get(id);
+      if (archive) {
+        if (!terminalPhases.has(session.phase)) throw problem(409, '任务结束后才能归档会话。');
+        if (!await store.archive(id)) throw problem(409, '会话状态已变化，请刷新后重试。');
+      } else {
+        if (session.phase !== 'draft' || session.taskId || session.archivedAt) {
+          throw problem(409, '只有未下发的草稿会话可以删除。已结束的任务可归档。');
+        }
+        if (!await store.remove(id)) throw problem(409, '会话状态已变化，请刷新后重试。');
+      }
+    } finally {
+      busyChats.delete(id);
+    }
   }
 
   return {
@@ -35,19 +56,8 @@ export function createConversations({ store, device, runTurn, catalog, mode, mod
       await store.create(session);
       return session;
     },
-    async remove(id) {
-      if (busyChats.has(id)) throw problem(409, '本会话正在处理消息，请稍后删除。');
-      busyChats.add(id);
-      try {
-        const session = await get(id);
-        if (['active', 'dispatch_unknown'].includes(session.phase)) {
-          throw problem(409, '请先处理进行中或待核实的任务，再删除会话。');
-        }
-        if (!await store.remove(id)) throw problem(404, '会话不存在。');
-      } finally {
-        busyChats.delete(id);
-      }
-    },
+    remove: id => closeChat(id, false),
+    archive: id => closeChat(id, true),
     async read(id, before) {
       if (before !== null && (!/^\d{1,19}$/.test(before) || BigInt(before) > 9223372036854775807n)) {
         throw problem(400, '历史消息游标无效。');
@@ -58,9 +68,13 @@ export function createConversations({ store, device, runTurn, catalog, mode, mod
       if (hasMore) messages.shift();
       return { session, messages, before: hasMore ? messages[0].id : null };
     },
-    async tasks(deviceId) {
+    async tasks(deviceId, pageOffset = null) {
       if (!knownDevice(deviceId)) throw problem(400, '请选择已配置设备。');
-      return { tasks: await store.listTasks(deviceId) };
+      if (pageOffset !== null && !/^\d{1,12}$/.test(pageOffset)) throw problem(400, '任务列表页码无效。');
+      const offset = Number(pageOffset ?? 0);
+      const tasks = await store.listTasks(deviceId, taskPageSize + 1, offset);
+      const nextOffset = tasks.length > taskPageSize ? offset + taskPageSize : null;
+      return { tasks: tasks.slice(0, taskPageSize), nextOffset };
     },
     async send(id, body, progress) {
       const { action, input, text } = turnInput(body);
@@ -76,6 +90,7 @@ export function createConversations({ store, device, runTurn, catalog, mode, mod
       let lockedDevice;
       try {
         const session = await get(id);
+        if (session.archivedAt) throw problem(409, '会话已归档，可查看历史记录。');
         const replay = existing => {
           const user = existing.find(message => message.role === 'user');
           const assistant = existing.find(message => message.role === 'assistant');

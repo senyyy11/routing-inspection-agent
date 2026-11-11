@@ -30,6 +30,7 @@ async function json(url, body) {
 }
 
 const phaseNames = { draft: '草稿', active: '已下发', completed: '已完成', canceled: '已取消', failed: '执行失败', dispatch_unknown: '回执待核实' };
+const archivablePhases = new Set(['completed', 'canceled', 'failed']);
 const suggestions = [
   ['map', '巡检默认路线', { type: 'default_route' }],
   ['activity', '查看设备状态', { type: 'device_status' }],
@@ -145,7 +146,7 @@ function Thread({ selection, device, catalog, modelName, disabled, onUpdate, onB
 
   async function send(value, action) {
     const text = value.trim();
-    if (!text || disabled || busy.current || loading) return;
+    if (!text || disabled || busy.current || loading || session?.archivedAt) return;
     busy.current = true;
     setSending(true);
     onBusy(true);
@@ -210,7 +211,8 @@ function Thread({ selection, device, catalog, modelName, disabled, onUpdate, onB
   const canChooseArea = !session || session.phase === 'draft';
   const areas = [...new Set(catalog.points.map(point => point.area))];
   const phase = session?.phase ?? 'draft';
-  const pending = session?.pending?.state === 'proposed' ? session.pending : null;
+  const archived = Boolean(session?.archivedAt);
+  const pending = !archived && session?.pending?.state === 'proposed' ? session.pending : null;
   async function choose(card, choice, label) {
     await send(label, { type: 'confirm', choice, id: card.id });
     if (choice === 'edit') composer.current?.focus();
@@ -220,11 +222,13 @@ function Thread({ selection, device, catalog, modelName, disabled, onUpdate, onB
     <div className="thread-info">
       <span className="device-tag"><span className="device-dot" />{device.name}</span>
       <span className="phase">{phaseNames[phase] ?? phase}</span>
+      {archived && <span className="phase">已归档</span>}
       {session?.taskId && <span className="task-id">任务 {session.taskId}</span>}
-      {phase !== 'completed' && !empty && <button type="button" className="quiet" disabled={disabled || sending || loading}
+      {!archived && phase !== 'completed' && !empty && <button type="button" className="quiet" disabled={disabled || sending || loading}
         onClick={() => send('查看设备状态', { type: 'device_status' })}>查看设备状态</button>}
     </div>
-    {loading ? <div className="loader">正在读取会话…</div> : empty ? <div className="welcome">
+    {loading ? <div className="loader">正在读取会话…</div> : empty && archived
+      ? <div className="loader">没有历史消息</div> : empty ? <div className="welcome">
       <span className="welcome-mark" aria-hidden="true">✳</span>
       <p className="eyebrow">巡检工作台</p>
       <h1>今天想巡检哪里？</h1>
@@ -250,7 +254,7 @@ function Thread({ selection, device, catalog, modelName, disabled, onUpdate, onB
     </div>}
     <div className="composer-zone">
       {error && <div className="notice" role="status">{error}<button aria-label="关闭提示" onClick={() => setError('')}>×</button></div>}
-      <form className="composer" onSubmit={event => { event.preventDefault(); send(draft); }}>
+      {!archived && <form className="composer" onSubmit={event => { event.preventDefault(); send(draft); }}>
         <textarea ref={composer} value={draft} onChange={event => setDraft(event.target.value)} rows={2} maxLength={1000}
           aria-label="消息" placeholder={phase === 'completed' ? '查询本任务的检测结果、告警或图片…' : '给巡检助手发消息…'}
           onKeyDown={event => {
@@ -281,8 +285,8 @@ function Thread({ selection, device, catalog, modelName, disabled, onUpdate, onB
           }}>使用此区域</button>
           {area && <span>{catalog.points.filter(point => point.area === area).map(point => point.name).join('、')}</span>}
         </div>}
-      </form>
-      <p className="footnote">{sending ? '正在处理请求…' : '本地模拟环境 · 设备回执以对话中的记录为准'}</p>
+      </form>}
+      <p className="footnote">{archived ? '已归档 · 历史记录' : sending ? '正在处理请求…' : '本地模拟环境 · 设备回执以对话中的记录为准'}</p>
     </div>
   </>;
 }
@@ -309,14 +313,16 @@ function App() {
     setFocused(id);
     setSidebar(false);
   }
-  async function removeChat(chat) {
-    if (controlsBusy || !window.confirm(`删除「${chat.title || '新任务'}」这个会话？设备任务及任务记录会保留。`)) return;
+  async function closeChat(chat) {
+    const archive = archivablePhases.has(chat.phase);
+    if (controlsBusy || (!archive && !window.confirm(`删除草稿会话「${chat.title || '新任务'}」？`))) return;
     setRemoving(true);
     setFailure('');
     try {
-      const response = await fetch('/api/chats/' + chat.id, { method: 'DELETE' });
-      if (!response.ok) throw new Error((await response.json()).error ?? '删除会话失败。');
-      if (focused === chat.id || selection?.id === chat.id) select(chat.deviceId);
+      const path = '/api/chats/' + chat.id + (archive ? '/archive' : '');
+      const response = await fetch(path, { method: archive ? 'POST' : 'DELETE' });
+      if (!response.ok) throw new Error((await response.json()).error ?? '会话操作失败。');
+      if (focused === chat.id || selection?.id === chat.id) select(chat.deviceId, archive ? chat.id : null);
       setData(previous => ({ ...previous, chats: previous.chats.filter(item => item.id !== chat.id) }));
     } catch (error) {
       setFailure(error.message);
@@ -336,13 +342,17 @@ function App() {
             <button className="device-select" disabled={controlsBusy} onClick={() => select(device.id)}><span className="device-dot" />{device.name}</button>
             <button className="device-add" disabled={controlsBusy} aria-label={device.name + '新建任务'} onClick={() => select(device.id)}><Icon name="plus" size={16} /></button>
           </div>
-          {data.chats.filter(chat => chat.deviceId === device.id).map(chat =>
-            <div key={chat.id} className="chat-row">
+          {data.chats.filter(chat => chat.deviceId === device.id).map(chat => {
+            const archive = archivablePhases.has(chat.phase);
+            const action = archive ? '归档会话' : '删除草稿';
+            return <div key={chat.id} className="chat-row">
               <button className="chat-link" disabled={controlsBusy} aria-current={focused === chat.id}
                 title={chat.title || '新任务'} onClick={() => select(device.id, chat.id)}><Icon name="chat" size={15} /><span>{chat.title || '新任务'}</span></button>
-              <button className="chat-delete" disabled={controlsBusy} title="删除会话" aria-label={'删除会话 ' + (chat.title || '新任务')}
-                onClick={() => removeChat(chat)}><Icon name="trash" size={15} /></button>
-            </div>)}
+              {(archive || (chat.phase === 'draft' && !chat.taskId)) &&
+                <button className="chat-delete" disabled={controlsBusy} title={action} aria-label={action + ' ' + (chat.title || '新任务')}
+                  onClick={() => closeChat(chat)}><Icon name={archive ? 'panel' : 'trash'} size={15} /></button>}
+            </div>;
+          })}
         </section>)}
       </div>
       <div className="sidebar-footer"><span className="local-indicator" /> 本地模拟 <small>{data.mode === 'model' ? '模型解析' : '仅页面操作'}</small></div>

@@ -18,6 +18,7 @@ export async function openStore(connectionString) {
         role text NOT NULL, body jsonb NOT NULL
       );
       ALTER TABLE inspection_chats ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+      ALTER TABLE inspection_chats ADD COLUMN IF NOT EXISTS archived_at timestamptz;
       CREATE INDEX IF NOT EXISTS inspection_chat_messages_chat_id ON inspection_chat_messages(chat_id, id);
       ALTER TABLE inspection_chat_messages ADD COLUMN IF NOT EXISTS turn_id text;
       CREATE UNIQUE INDEX IF NOT EXISTS inspection_chat_messages_turn_role
@@ -69,23 +70,34 @@ export async function openStore(connectionString) {
     async claimConfirmation(session, proposalId) {
       const { rowCount } = await pool.query(
         `UPDATE inspection_chats SET state=$2
-         WHERE id=$1 AND deleted_at IS NULL AND state->'pending'->>'id'=$3
+         WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL AND state->'pending'->>'id'=$3
            AND state->'pending'->>'state'='proposed'
            AND (state->'pending'->>'expiresAt')::bigint > extract(epoch FROM clock_timestamp()) * 1000`,
         [session.id, session, proposalId]);
       return rowCount === 1;
     },
     async get(id) {
-      const { rows } = await pool.query('SELECT state FROM inspection_chats WHERE id=$1 AND deleted_at IS NULL', [id]);
-      return rows[0]?.state;
+      const { rows } = await pool.query(
+        'SELECT state, archived_at FROM inspection_chats WHERE id=$1 AND deleted_at IS NULL', [id]);
+      const row = rows[0];
+      return row?.archived_at ? { ...row.state, archivedAt: row.archived_at } : row?.state;
     },
     async list() {
-      const { rows } = await pool.query('SELECT state FROM inspection_chats WHERE deleted_at IS NULL ORDER BY created_at DESC');
+      const { rows } = await pool.query(
+        'SELECT state FROM inspection_chats WHERE deleted_at IS NULL AND archived_at IS NULL ORDER BY created_at DESC');
       return rows.map(({ state }) => state);
     },
     async remove(id) {
       const { rowCount } = await pool.query(
-        'UPDATE inspection_chats SET deleted_at=now() WHERE id=$1 AND deleted_at IS NULL', [id]);
+        `UPDATE inspection_chats SET deleted_at=now()
+         WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL
+           AND state->>'phase'='draft' AND state->>'taskId' IS NULL`, [id]);
+      return rowCount === 1;
+    },
+    async archive(id) {
+      const { rowCount } = await pool.query(
+        `UPDATE inspection_chats SET archived_at=COALESCE(archived_at, now())
+         WHERE id=$1 AND deleted_at IS NULL AND state->>'phase' IN ('completed', 'canceled', 'failed')`, [id]);
       return rowCount === 1;
     },
     async findTurn(id, turnId) {
@@ -129,14 +141,14 @@ export async function openStore(connectionString) {
         return rows[0].id;
       });
     },
-    async listTasks(deviceId) {
+    async listTasks(deviceId, limit, offset) {
       const { rows } = await pool.query(`
         SELECT tasks.chat_id AS "chatId", tasks.device_id AS "deviceId", tasks.device_task_id AS "taskId",
           tasks.status, tasks.command, tasks.updated_at AS "updatedAt", chats.state->>'title' AS title,
-          chats.deleted_at IS NOT NULL AS "chatDeleted"
+          chats.deleted_at IS NOT NULL AS "chatDeleted", chats.archived_at IS NOT NULL AS "chatArchived"
         FROM inspection_tasks tasks JOIN inspection_chats chats ON chats.id=tasks.chat_id
-        WHERE tasks.device_id=$1 ORDER BY tasks.updated_at DESC, tasks.chat_id LIMIT 50
-      `, [deviceId]);
+        WHERE tasks.device_id=$1 ORDER BY tasks.updated_at DESC, tasks.chat_id LIMIT $2 OFFSET $3
+      `, [deviceId, limit, offset]);
       return rows;
     },
     async history(id, limit, before = null) {

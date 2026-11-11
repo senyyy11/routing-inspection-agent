@@ -172,14 +172,51 @@ test('HTTP, PostgreSQL and MQTT simulated devices work together', { skip: !DATAB
     assert.ok(earlier.messages.length > 0);
     assert.ok(BigInt(earlier.messages.at(-1).id) < BigInt(newest.messages[0].id));
 
-    const deleted = await fetch(`http://127.0.0.1:${app.server.address().port}${base}/${first.id}`, { method: 'DELETE' });
-    assert.equal(deleted.status, 204);
+    const chatUrl = id => `http://127.0.0.1:${app.server.address().port}${base}/${id}`;
+    const remove = id => fetch(chatUrl(id), { method: 'DELETE' });
+    const archive = id => fetch(chatUrl(id) + '/archive', { method: 'POST' });
+    assert.equal((await remove(first.id)).status, 409);
+    assert.equal((await archive(first.id)).status, 204);
+    assert.equal((await archive(first.id)).status, 204);
     assert.ok(!(await api(base)).chats.some(item => item.id === first.id));
-    const hidden = await fetch(`http://127.0.0.1:${app.server.address().port}${base}/${first.id}`);
-    assert.equal(hidden.status, 404);
+    const archived = await api(base + '/' + first.id);
+    assert.ok(archived.session.archivedAt);
+    assert.equal(archived.messages.at(-1).id, newest.messages.at(-1).id);
+    assert.ok((await api(base + '/' + first.id + '?before=' + archived.before)).messages.length > 0);
+    assert.equal((await fetch(chatUrl(first.id), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: '查进度' })
+    })).status, 409);
     const retained = (await api('/api/tasks?deviceId=dog-001')).tasks.find(item => item.chatId === first.id);
     assert.equal(retained.taskId, created.session.taskId);
-    assert.equal(retained.chatDeleted, true);
+    assert.equal(retained.chatDeleted, false);
+    assert.equal(retained.chatArchived, true);
+
+    const draft = await api(base, { deviceId: 'dog-001' });
+    assert.equal((await archive(draft.id)).status, 409);
+    assert.equal((await remove(draft.id)).status, 204);
+    assert.equal((await fetch(chatUrl(draft.id))).status, 404);
+
+    const pending = await api(base, { deviceId: 'dog-001' });
+    const lifecycleStore = await openStore(DATABASE_URL);
+    try {
+      for (const phase of ['active', 'dispatch_unknown']) {
+        await lifecycleStore.save({ ...pending, phase });
+        assert.equal((await remove(pending.id)).status, 409);
+        assert.equal((await archive(pending.id)).status, 409);
+        assert.ok((await api(base)).chats.some(item => item.id === pending.id));
+      }
+      for (let index = 0; index < 50; index++) {
+        const row = { id: 'paging-' + index, deviceId: 'dog-001', phase: 'dispatch_unknown', draft: {} };
+        await lifecycleStore.create(row);
+        await lifecycleStore.checkpointDispatch(row, {});
+      }
+    } finally { await lifecycleStore.close(); }
+    const taskPage = await api('/api/tasks?deviceId=dog-001');
+    assert.equal(taskPage.tasks.length, 50);
+    assert.equal(taskPage.nextOffset, 50);
+    assert.ok(!taskPage.tasks.some(item => item.chatId === first.id));
+    const olderTasks = await api('/api/tasks?deviceId=dog-001&offset=' + taskPage.nextOffset);
+    assert.ok(olderTasks.tasks.some(item => item.chatId === first.id && item.chatArchived));
   } finally {
     await app.close();
   }

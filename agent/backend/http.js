@@ -66,11 +66,17 @@ export function createHttpServer(conversations, isReady) {
         return send(200, 'text/javascript', outputFiles[0].contents);
       }
       if (pathname === '/api/tasks' && req.method === 'GET') {
-        return json(200, await conversations.tasks(searchParams.get('deviceId')));
+        return json(200, await conversations.tasks(searchParams.get('deviceId'), searchParams.get('offset')));
       }
       if (pathname === '/api/chats') {
         if (req.method === 'GET') return json(200, await conversations.list());
         if (req.method === 'POST') return json(201, await conversations.create((await readBody(req)).deviceId));
+      }
+      const archiveId = pathname.match(/^\/api\/chats\/([a-f\d-]+)\/archive$/)?.[1];
+      if (archiveId && req.method === 'POST') {
+        await conversations.archive(archiveId);
+        res.writeHead(204);
+        return res.end();
       }
       const id = pathname.match(/^\/api\/chats\/([a-f\d-]+)$/)?.[1];
       if (!id) return json(404, { error: '页面不存在。' });
