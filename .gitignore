@@ -1,0 +1,6 @@
+/.vscode/
+.env*
+node_modules/
+.local-run/
+.npm-cache/
+*.log
