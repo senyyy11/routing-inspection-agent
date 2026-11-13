@@ -1,0 +1,148 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createAgent } from '../core/agent.js';
+import { catalog } from '../backend/catalog.js';
+import { createInterpreter } from '../model/interpret.js';
+import { readQueries, renderQueryResult, validateQueries } from '../core/readonly-query.js';
+import { createConversations } from '../backend/conversations.js';
+import { handle } from '../core/workflow.js';
+
+const task = { id: 'history', taskId: '08d4a1bd', deviceId: 'dog-001', status: 'completed',
+  createdAt: '2026-11-12T13:03:00Z', summary: { route: { selectors: [{ mode: 'default_route' }] },
+    priority: 'normal', priority_source: 'default', points: [{ name: '东门', skill: '落叶' }] } };
+const query = (subject, attribute, kind = 'none', value) => ({ subject, ref: { kind, ...(value && { value }) }, attributes: [attribute] });
+
+test('a config query and a current-task query never select a completed historical task', async () => {
+  const calls = [], trace = [];
+  const session = { deviceId: 'dog-001', draft: { count: 2 }, pending: { id: 'pending' }, tasks: [task] };
+  const before = structuredClone(session);
+  const run = createAgent(catalog, async () => ({ input: { intent: 'query', queries: [
+    query('task', 'route', 'current'), query('route_config', 'default_priority') ] } }));
+  const result = await run({ session, text: '任务中有没有默认路线，默认是什么优先级', history: [],
+    tools: { deviceStatus: async id => { calls.push(id); return { state: 'idle', current_task: null }; },
+      readTask: () => assert.fail('completed historical task queried') }, trace: (event, detail) => trace.push({ event, detail }) });
+  assert.match(result.text, /一号狗当前空闲，没有进行中的任务[\s\S]*默认路线（共 8 个点位）[\s\S]*普通/);
+  assert.deepEqual(calls, ['dog-001']);
+  assert.deepEqual(session, before);
+  assert.ok(trace.some(item => item.event === 'query_reader'));
+});
+
+test('the only historical task requires a choice unless explicitly referred to; its terminal state is local', async () => {
+  let ref = 'none';
+  const run = createAgent(catalog, async () => ({ input: { intent: 'query', queries: [query('task', 'status', ref)] } }));
+  const input = { session: { deviceId: 'dog-001', draft: {}, tasks: [task] }, text: '查任务状态', history: [],
+    tools: { readTask: () => assert.fail('terminal task queried on device') } };
+  const ambiguous = await run(input);
+  assert.equal(ambiguous.queryOptions.length, 1);
+  assert.doesNotMatch(ambiguous.text + ambiguous.queryOptions[0].label, /08d4a1bd|history/);
+  ref = 'last';
+  assert.match((await run(input)).text, /默认路线巡检[\s\S]*已完成/);
+});
+
+test('live status and progress use one read, local attributes use the saved snapshot, and unavailable returns the last confirmation', async () => {
+  const live = { ...task, id: 'new-task', taskId: 'dev-task-key', status: 'running', createdAt: '2026-11-12T13:04:00Z', updatedAt: task.createdAt,
+    summary: { ...task.summary, route: { selectors: [{ mode: 'all', filters: { area: ['南区'] } }] },
+      prioritySnapshot: { priority: 'high', priority_source: 'user' } } };
+  const session = { deviceId: 'dog-001', tasks: [task, live] };
+  const queries = [query('task', 'route', 'last'), { ...query('task', 'status', 'last'), attributes: ['priority', 'status', 'progress'] }];
+  let reads = 0;
+  const r = await readQueries(queries, { session, catalog, now: +new Date(task.createdAt), tools: {
+    readTask: async item => { reads++; assert.equal(item, live); return { status: 'running', progress: 42 }; }
+  } });
+  assert.match(r.text, /南区全部点位.*未使用默认路线[\s\S]*高（用户指定）.*执行中.*42%/);
+  assert.equal(reads, 1);
+  const unavailable = await readQueries([query('task', 'status', 'last')], { session, catalog, now: +new Date(task.createdAt),
+    tools: { readTask: async () => { throw new Error('offline'); } } });
+  assert.equal(unavailable.queryResults[0].status, 'device_unavailable');
+  assert.match(unavailable.text, /最后一次确认（今天 21:03）：执行中/);
+  assert.doesNotMatch(unavailable.text, /dev-task-key|08d4a1bd/);
+});
+
+test('draft lookup enforces expiration and preserves the original priority when defaults change', async () => {
+  const pending = { kind: 'submit', state: 'proposed', id: 'draft-uuid', createdAt: 1000, expiresAt: 61_000,
+    details: { prioritySnapshot: { priority: 'normal', priority_source: 'default' }, route: task.summary.route } };
+  const changed = { ...catalog, skills: { inspection: { ...catalog.skills.inspection, default_priority: 'high' } } };
+  const context = { session: { deviceId: 'dog-001', pending }, tools: {}, catalog: changed, now: 2000 };
+  const response = await readQueries([query('task', 'priority', 'last'), query('route_config', 'default_priority')], context);
+  assert.match(response.text, /待确认.*普通（默认）[\s\S]*默认路线（共 8 个点位）.*高/);
+  assert.match((await readQueries([query('draft', 'priority', 'current')], { ...context, now: 61_000 })).text, /当前没有待确认的任务/);
+  assert.equal(pending.expiresAt - pending.createdAt, 60_000);
+});
+
+test('a user priority is recorded with its source when creating a card', async () => {
+  const session = { deviceId: 'dog-001', phase: 'draft', draft: {} };
+  const { proposal } = await handle(session, { intent: 'create', route: { selectors: [{ mode: 'default_route' }] },
+    timing: 'immediate', priority: 'high' }, {}, catalog);
+  assert.deepEqual(proposal.details.prioritySnapshot, { priority: 'high', priority_source: 'user' });
+  assert.equal(proposal.draft.priority, 'high');
+});
+
+test('named resolution is explicit and unsupported properties stay on the original subject', async () => {
+  const another = { ...task, id: 'another', taskId: 'bbbb1234', createdAt: '2026-11-12T12:40:00Z',
+    summary: { route: { selectors: [{ mode: 'all', filters: { area: ['南区'] } }] } } };
+  const context = { session: { deviceId: 'dog-001', tasks: [another, task] }, tools: {}, catalog, now: +new Date(task.createdAt) };
+  const response = await readQueries([query('task', 'route', 'named', '21:03 那个'), query('task', 'route', 'named', '巡检'),
+    query('route_config', 'total_distance')], context);
+  assert.deepEqual(response.queryResults.map(result => result.status), ['ok', 'need_clarification', 'unsupported']);
+  assert.match(response.text, /今天 21:03 创建的默认路线巡检[\s\S]*默认路线可以查询/);
+  assert.equal(response.queryOptions.length, 2);
+  assert.equal(validateQueries([query('task', 'priority', 'id', task.id)]), null);
+  assert.equal(validateQueries(Array(4).fill(query('task', 'priority'))), null);
+  assert.equal(validateQueries([{ subject: 'task', attributes: [] }]), null);
+  const result = response.queryResults[0];
+  for (const invalid of ['漏掉了查询对象', result.subject_label, `${result.subject_label} ${result.values[0].value} 08d4a1bd`]) {
+    const rendered = renderQueryResult(result, invalid);
+    assert.equal(rendered.template_fallback, true);
+    assert.ok(rendered.text.includes(result.subject_label) && rendered.text.includes(result.values[0].value));
+    assert.doesNotMatch(rendered.text, /08d4a1bd/);
+  }
+});
+
+test('a read-only turn logs the raw model output, reference, reader, and reply without saving chat state', async t => {
+  const content = JSON.stringify({ intent: 'query', queries: [query('route_config', 'default_priority')] });
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ choices: [{ message: { content } }] }));
+  const logs = [], commits = [];
+  const session = { id: 'chat', deviceId: 'dog-001', draft: { count: 2 }, pending: { id: 'pending' }, tasks: [task] };
+  const harness = createConversations({ catalog, runTurn: createAgent(catalog, createInterpreter(catalog,
+    { MODEL_BASE_URL: 'https://test.invalid', MODEL_NAME: 'mock' })), queryLog: event => logs.push(event),
+  device: () => assert.fail('platform query contacted the device'), store: {
+    get: async () => structuredClone(session), history: async () => [], beginTurn: async () => ({ userMessageId: 'user' }),
+    commitReply: async (...args) => { commits.push(args.at(-1)); return 'assistant'; }
+  } });
+  const response = await harness.send('chat', { text: '默认路线的任务优先级是什么' }, () => {});
+  assert.deepEqual(response.session.draft, session.draft);
+  assert.deepEqual(response.session.pending, session.pending);
+  assert.deepEqual(commits, [{ readonly: true }]);
+  assert.deepEqual(logs[0].evidence.map(item => item.event), ['model_output', 'query_reference', 'query_reader', 'query_reply']);
+  assert.equal(logs[0].evidence[0].detail.content, content);
+  assert.equal(logs[0].reply, response.reply.text);
+});
+
+test('an unstructured system answer and a model-generated ID are rejected before any reader runs', async t => {
+  const outputs = [{ intent: 'unknown', reply: '优先级是最高级。' }, { intent: 'query', queries: [query('task', 'status', 'id', task.id)] }];
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ choices: [{ message: { content: JSON.stringify(outputs.shift()) } }] }));
+  const run = createAgent(catalog, createInterpreter(catalog, { MODEL_BASE_URL: 'https://test.invalid', MODEL_NAME: 'mock' }));
+  for (let index = 0; index < 2; index++) {
+    const result = await run({ session: { deviceId: 'dog-001', draft: {}, tasks: [task] }, text: '默认路线的优先级是什么', history: [],
+      tools: { readTask: () => assert.fail('a rejected query reached a reader') } });
+    assert.equal(result.readonly, true);
+    assert.match(result.text, /请说明想查询的对象和信息/);
+    assert.doesNotMatch(result.text, /最高级|08d4a1bd/);
+  }
+});
+
+test('schedule and capability readers use their own data sources', async () => {
+  const id = '918db224-47c5-4777-b0e2-bfa68d75a253';
+  const rule = { id, device_id: 'dog-001', state: 'active', createdAt: task.createdAt, nextExecutionAt: '2026-11-13T00:00:00Z',
+    config: { timing: { label: '每天 08:00', timeZone: 'Asia/Shanghai' }, params: { route: task.summary.route } }, currentPoints: ['东门'] };
+  const context = { session: { deviceId: 'dog-001' }, catalog, tools: {}, now: +new Date(task.createdAt),
+    scheduleService: { list: async () => [rule], runs: async key => {
+      assert.equal(key, id);
+      return [{ planned_at: task.createdAt, state: 'completed' }];
+    } } };
+  const result = await readQueries([query('schedule', 'list'), { ...query('schedule', 'route', 'named', '每天'), attributes: ['route', 'last_run', 'next_run', 'status'] },
+    query('capability', 'skills')], context);
+  assert.deepEqual(result.queryResults.map(item => item.status), ['ok', 'ok', 'ok']);
+  assert.match(result.text, /每天 08:00.*默认路线：东门.*已完成.*08:00.*已启用[\s\S]*巡检助手：支持的技能：巡检/);
+  assert.ok(!result.text.includes(id));
+});

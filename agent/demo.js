@@ -24,9 +24,9 @@ export async function startDemo(env = process.env) {
       listener.listen(0, '127.0.0.1', resolve);
     });
     const url = `mqtt://127.0.0.1:${listener.address().port}`;
-    dogs.push(await startDog(url, 'dog-001'));
-    dogs.push(await startDog(url, 'dog-002', 'busy'));
-    app = await start({ ...env, MQTT_URL: url });
+    dogs.push(await startDog(url, 'dog-001', 'idle', { scenario: env.DEMO_DOG_001_SCENARIO }));
+    dogs.push(await startDog(url, 'dog-002', 'busy', { profile: 'camel', scenario: env.DEMO_DOG_002_SCENARIO }));
+    app = await start({ ...env, MQTT_URL: url, SCHEDULE_DEVICE_PROTOCOL: 'run-id-v1', TASK_DEVICE_PROTOCOL: 'task-id-v1' });
     return { server: app.server, close };
   } catch (error) {
     await close();

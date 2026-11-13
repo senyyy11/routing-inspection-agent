@@ -1,0 +1,14 @@
+export const inspectionSkill = { name: '巡检', default_priority: 'normal' };
+export const priorities = ['low', 'normal', 'high'];
+export const priorityLabels = { low: '低', normal: '普通', high: '高' };
+
+export function prioritySnapshot(draft, skill = inspectionSkill) {
+  return { priority: draft.priority ?? skill.default_priority,
+    priority_source: draft.priority_source ?? (draft.priority == null ? 'default' : 'user') };
+}
+
+export function priorityLabel(priority, source) {
+  const label = Object.hasOwn(priorityLabels, priority) ? priorityLabels[priority] : null;
+  if (!label) return '没有保存优先级';
+  return source === 'default' ? `${label}（默认）` : source === 'user' ? `${label}（用户指定）` : `${label}（来源未记录）`;
+}

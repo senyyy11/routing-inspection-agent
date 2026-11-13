@@ -1,0 +1,22 @@
+[
+  {
+    "text": "执行南区所有点位的巡检",
+    "route": { "selectors": [{ "mode": "all", "filters": { "area": ["南区"] } }] }
+  },
+  {
+    "text": "南区的火情点位和东区的烟雾点位都巡检一下",
+    "route": { "selectors": [{ "mode": "all", "filters": { "area": ["南区"], "detection": ["火情"] } }, { "mode": "all", "filters": { "area": ["东区"], "detection": ["烟雾"] } }] }
+  },
+  {
+    "text": "现在先去北楼，再巡检南区的所有点位，跳过停车区",
+    "route": { "selectors": [{ "mode": "explicit", "points": ["北楼"] }, { "mode": "all", "filters": { "area": ["南区"] } }], "exclude": ["停车区"] }
+  },
+  {
+    "text": "现在走默认路线，只巡检东区",
+    "route": { "selectors": [{ "mode": "default_route", "filters": { "area": ["东区"] } }] }
+  },
+  {
+    "text": "现在按东门、连廊、咖啡厅的顺序巡检",
+    "route": { "selectors": [{ "mode": "explicit", "order": "as_given", "points": ["东门", "连廊", "咖啡厅"] }] }
+  }
+]

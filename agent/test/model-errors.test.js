@@ -6,7 +6,7 @@ import { catalog } from '../backend/catalog.js';
 
 const env = { MODEL_BASE_URL: 'https://example.invalid/api/v1', MODEL_NAME: 'test/model', MODEL_API_KEY: 'fake-key' };
 const agent = () => createAgent(catalog, createInterpreter(catalog, env));
-const input = { text: '去咖啡店巡检', history: [], session: { phase: 'draft', draft: {} }, tools: {} };
+const input = { text: '去咖啡店巡检', history: [], session: { deviceId: 'dog-001', phase: 'draft', draft: {} }, tools: {} };
 
 test('model HTTP failure preserves the status without exposing provider text', async t => {
   t.mock.method(globalThis, 'fetch', async () => new Response('upstream payload with fake-key', { status: 401 }));
@@ -41,8 +41,32 @@ test('valid model output still goes through the workflow', async t => {
   const result = await agent()({ ...input, tools: {
     deviceStatus: async () => ({ state: 'idle' })
   } });
-  assert.equal(result.text, '设备状态：空闲。');
+  assert.equal(result.text, '一号狗：空闲。');
   assert.deepEqual(result.model, { requested: 'test/model', reported: 'test/resolved-model' });
+});
+
+test('device scope rejects free text and keeps a pending card', async t => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    choices: [{ message: { content: '{"intent":"device_status","device":"all"}' } }]
+  }));
+  const pending = { id: 'pending' };
+  const session = { ...input.session, pending };
+  const result = await agent()({ ...input, session });
+  assert.match(result.text, /请说明.*设备/);
+  assert.equal(session.pending, pending);
+});
+
+test('invalid model route preserves the effective draft and pending card', async t => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ choices: [{ message: { content: JSON.stringify({
+    intent: 'submit_task', timing: 'immediate', route: { selectors: [{ mode: 'all', points: ['咖啡店'] }] }
+  }) } }] }));
+  const draft = { route: { selectors: [{ mode: 'default_route' }] } };
+  const pending = { id: 'pending' };
+  const session = { ...input.session, draft, pending };
+  const result = await agent()({ ...input, session });
+  assert.match(result.text, /本次修改未生效/);
+  assert.equal(session.draft, draft);
+  assert.equal(session.pending, pending);
 });
 
 test('a greeting uses the model reply without accessing any device tool', async t => {

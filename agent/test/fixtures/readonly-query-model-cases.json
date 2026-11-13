@@ -1,0 +1,11 @@
+[
+  { "text": "默认路线的任务优先级是什么", "queries": [{ "subject": "route_config", "attributes": ["default_priority"] }] },
+  { "text": "巡检默认是什么优先级", "queries": [{ "subject": "route_config", "attributes": ["default_priority"] }] },
+  { "text": "任务中有没有默认路线", "queries": [{ "subject": "task", "ref": { "kind": "current" }, "attributes": ["route"] }, { "subject": "route_config", "attributes": ["points"] }] },
+  { "text": "现在在跑的任务走的是默认路线吗", "queries": [{ "subject": "task", "ref": { "kind": "current" }, "attributes": ["route"] }] },
+  { "text": "刚才那个任务用的什么路线", "queries": [{ "subject": "task", "ref": { "kind": "last" }, "attributes": ["route"] }] },
+  { "text": "上一个任务的优先级是多少", "queries": [{ "subject": "task", "ref": { "kind": "last" }, "attributes": ["priority"] }] },
+  { "text": "默认路线都会去哪些点", "queries": [{ "subject": "route_config", "attributes": ["points"] }] },
+  { "text": "默认路线有几个点", "queries": [{ "subject": "route_config", "attributes": ["point_count"] }] },
+  { "text": "默认路线走一圈要多久", "queries": [{ "subject": "route_config", "attributes": ["duration"] }], "status": "unsupported" }
+]

@@ -64,7 +64,7 @@ function Start-Local {
     $node = (Get-Command node.exe).Source
     $nodeVersion = (& $node --version).TrimStart('v')
     if ([version]$nodeVersion -lt [version]'24.0.0') { throw 'Node.js 24 or later is required.' }
-    foreach ($dependency in @('pg', 'mqtt', 'aedes', 'esbuild', 'react', 'react-dom', 'react-virtuoso')) {
+    foreach ($dependency in @('pg', 'pg-boss', 'cron-parser', 'luxon', 'mqtt', 'aedes', 'esbuild', 'react', 'react-dom', 'react-virtuoso', 'pinyin-pro')) {
         if (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot "node_modules/$dependency/package.json"))) {
             throw "Missing dependencies. Run npm.cmd ci --cache .npm-cache in $PSScriptRoot first."
         }

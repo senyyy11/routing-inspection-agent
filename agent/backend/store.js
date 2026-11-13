@@ -1,4 +1,7 @@
 import pg from 'pg';
+import { migrateTasks, taskStore, terminalSql } from './task-store.js';
+import { listenTaskChanges } from './task-stream.js';
+import { migratePoints, readPointCatalog } from './point-store.js';
 
 export async function openStore(connectionString) {
   const pool = new pg.Pool({
@@ -7,7 +10,9 @@ export async function openStore(connectionString) {
   });
   pool.on('error', error => console.error('PostgreSQL idle connection:', error.code ?? error.name));
   try {
-    await pool.query(`
+    await transaction(async db => {
+      await db.query('SELECT pg_advisory_xact_lock(93147712)');
+      await db.query(`
       CREATE TABLE IF NOT EXISTS inspection_chats (
         id text PRIMARY KEY, device_id text NOT NULL, state jsonb NOT NULL,
         created_at timestamptz NOT NULL DEFAULT now()
@@ -15,32 +20,53 @@ export async function openStore(connectionString) {
       CREATE TABLE IF NOT EXISTS inspection_chat_messages (
         id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         chat_id text NOT NULL REFERENCES inspection_chats(id),
-        role text NOT NULL, body jsonb NOT NULL
+        role text NOT NULL, body jsonb NOT NULL, created_at timestamptz DEFAULT now()
       );
+      ALTER TABLE inspection_chat_messages ADD COLUMN IF NOT EXISTS created_at timestamptz;
+      ALTER TABLE inspection_chat_messages ALTER COLUMN created_at SET DEFAULT now();
       ALTER TABLE inspection_chats ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
       ALTER TABLE inspection_chats ADD COLUMN IF NOT EXISTS archived_at timestamptz;
       CREATE INDEX IF NOT EXISTS inspection_chat_messages_chat_id ON inspection_chat_messages(chat_id, id);
       ALTER TABLE inspection_chat_messages ADD COLUMN IF NOT EXISTS turn_id text;
       CREATE UNIQUE INDEX IF NOT EXISTS inspection_chat_messages_turn_role
         ON inspection_chat_messages(chat_id, turn_id, role) WHERE turn_id IS NOT NULL;
-      CREATE TABLE IF NOT EXISTS inspection_tasks (
-        chat_id text PRIMARY KEY REFERENCES inspection_chats(id),
+      CREATE TABLE IF NOT EXISTS inspection_task_operations (
+        confirmation_id text PRIMARY KEY,
+        chat_id text NOT NULL REFERENCES inspection_chats(id),
         device_id text NOT NULL,
-        device_task_id text,
-        status text NOT NULL,
-        command jsonb,
+        record jsonb NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
         updated_at timestamptz NOT NULL DEFAULT now()
       );
-      CREATE INDEX IF NOT EXISTS inspection_tasks_device_updated ON inspection_tasks(device_id, updated_at DESC);
-      INSERT INTO inspection_tasks (chat_id, device_id, device_task_id, status, updated_at)
-        SELECT id, device_id, state->>'taskId', COALESCE(state->>'phase', 'active'), created_at
-        FROM inspection_chats
-        WHERE state->>'taskId' IS NOT NULL OR state->>'phase' = 'dispatch_unknown'
-        ON CONFLICT (chat_id) DO NOTHING;
-    `);
+      `);
+      await migrateTasks(db);
+      await migratePoints(db);
+    });
   } catch (error) {
     await pool.end();
     throw error;
+  }
+
+  const tasks = taskStore(pool, transaction);
+  const listener = listenTaskChanges(connectionString);
+  const chatColumns = `c.state, c.archived_at,
+    (c.state->>'phase'='dispatch_unknown' OR EXISTS(SELECT 1 FROM inspection_tasks t WHERE t.chat_id=c.id AND t.status='dispatch_unknown')) AS uncertain,
+    EXISTS(SELECT 1 FROM inspection_tasks t WHERE t.chat_id=c.id) AS has_tasks,
+    EXISTS(SELECT 1 FROM inspection_tasks t WHERE t.chat_id=c.id AND t.status NOT IN ${terminalSql}) AS unfinished`;
+
+  function chatView(row) {
+    if (!row) return;
+    const { taskId, phase, ...state } = row.state;
+    return { ...state, phase: row.uncertain ? 'dispatch_unknown' : 'draft',
+      ...(row.archived_at && { archivedAt: row.archived_at }),
+      canDelete: !row.uncertain && !row.unfinished && (row.has_tasks || (phase === 'draft' && taskId == null)),
+      canArchive: !row.archived_at };
+  }
+
+  function persisted(session) {
+    const { tasks, taskVersion, canDelete, canArchive, taskId, ...state } = session;
+    // A dispatch checkpoint is persisted in the task table, not in the chat JSON.
+    return { ...state, phase: 'draft' };
   }
   async function transaction(operation) {
     const connection = await pool.connect();
@@ -58,98 +84,133 @@ export async function openStore(connectionString) {
     }
   }
 
+  async function writeOperation(connection, session) {
+    const operation = session.operation;
+    if (!operation) return;
+    await connection.query(
+      `INSERT INTO inspection_task_operations (confirmation_id, chat_id, device_id, record)
+       VALUES ($1,$2,$3,$4) ON CONFLICT (confirmation_id)
+       DO UPDATE SET record=EXCLUDED.record, updated_at=now()
+       WHERE inspection_task_operations.record IS DISTINCT FROM EXCLUDED.record`,
+      [operation.confirmationId, session.id, operation.deviceId ?? session.deviceId, operation]);
+  }
+
   return {
+    ...tasks,
+    pointCatalog: () => readPointCatalog(pool),
+    subscribeTasks: listener.subscribe,
     ping: () => pool.query('SELECT 1'),
-    close: () => pool.end(),
+    async close() { await listener.close(); await pool.end(); },
     async create(session) {
       await pool.query('INSERT INTO inspection_chats (id, device_id, state) VALUES ($1,$2,$3)', [session.id, session.deviceId, session]);
     },
     async save(session) {
       await pool.query('UPDATE inspection_chats SET state=$2 WHERE id=$1', [session.id, session]);
     },
-    async claimConfirmation(session, proposalId) {
-      const { rowCount } = await pool.query(
-        `UPDATE inspection_chats SET state=$2
-         WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL AND state->'pending'->>'id'=$3
-           AND state->'pending'->>'state'='proposed'
-           AND (state->'pending'->>'expiresAt')::bigint > extract(epoch FROM clock_timestamp()) * 1000`,
-        [session.id, session, proposalId]);
-      return rowCount === 1;
+    async claimConfirmation(session, proposalId, apply) {
+      return transaction(async connection => {
+        await connection.query('SELECT id FROM inspection_chats WHERE id=$1 FOR UPDATE', [session.id]);
+        const { rowCount } = await connection.query(
+          `UPDATE inspection_chats SET state=$2
+           WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL AND state->'pending'->>'id'=$3
+             AND state->'pending'->>'state'='proposed'
+             AND state->'pending'->>'deviceId'=$5
+             AND (state->'pending'->>'expiresAt')::bigint > extract(epoch FROM clock_timestamp()) * 1000
+             AND NOT EXISTS(SELECT 1 FROM inspection_task_operations o WHERE o.confirmation_id=$3)
+             AND ($4::text IS NULL OR EXISTS(SELECT 1 FROM inspection_tasks t WHERE t.chat_id=$1 AND t.id=$4
+               AND t.device_id=$5 AND t.device_task_id=$6 AND t.status NOT IN ${terminalSql}))`,
+          [session.id, persisted(session), proposalId, session.pending?.state === 'confirmed' ? session.pending.localTaskId ?? null : null,
+            session.pending?.deviceId ?? session.deviceId, session.pending?.taskId ?? null]);
+        if (rowCount !== 1) return false;
+        if (apply) await apply(connection);
+        await writeOperation(connection, session);
+        return true;
+      });
+    },
+    async saveOperation(session) {
+      await transaction(async connection => {
+        await connection.query(`UPDATE inspection_chats SET state=($2::jsonb - 'pending')
+          || jsonb_build_object('pending', state->'pending') WHERE id=$1`, [session.id, persisted(session)]);
+        await writeOperation(connection, session);
+      });
     },
     async get(id) {
       const { rows } = await pool.query(
-        'SELECT state, archived_at FROM inspection_chats WHERE id=$1 AND deleted_at IS NULL', [id]);
-      const row = rows[0];
-      return row?.archived_at ? { ...row.state, archivedAt: row.archived_at } : row?.state;
+        `SELECT ${chatColumns} FROM inspection_chats c WHERE id=$1 AND deleted_at IS NULL`, [id]);
+      const view = chatView(rows[0]);
+      if (!view) return;
+      const snapshot = await tasks.taskSnapshot(id);
+      if (!snapshot) return;
+      const uncertain = snapshot.tasks.some(task => task.status === 'dispatch_unknown')
+        || (!snapshot.tasks.length && rows[0].state.phase === 'dispatch_unknown');
+      return { ...view, phase: uncertain ? 'dispatch_unknown' : 'draft',
+        tasks: snapshot.tasks, taskVersion: snapshot.version };
     },
-    async list() {
+    async list(archived = false) {
       const { rows } = await pool.query(
-        'SELECT state FROM inspection_chats WHERE deleted_at IS NULL AND archived_at IS NULL ORDER BY created_at DESC');
-      return rows.map(({ state }) => state);
+        `SELECT ${chatColumns} FROM inspection_chats c WHERE deleted_at IS NULL AND (archived_at IS NOT NULL)=$1
+         ORDER BY archived_at DESC NULLS LAST, created_at DESC`, [archived]);
+      return rows.map(chatView);
     },
     async remove(id) {
-      const { rowCount } = await pool.query(
-        `UPDATE inspection_chats SET deleted_at=now()
-         WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL
-           AND state->>'phase'='draft' AND state->>'taskId' IS NULL`, [id]);
-      return rowCount === 1;
+      return transaction(async db => {
+        await db.query('SELECT id FROM inspection_chats WHERE id=$1 FOR UPDATE', [id]);
+        const { rowCount } = await db.query(`UPDATE inspection_chats c SET deleted_at=now()
+         WHERE id=$1 AND deleted_at IS NULL AND state->>'phase' IS DISTINCT FROM 'dispatch_unknown'
+           AND (EXISTS(SELECT 1 FROM inspection_tasks t WHERE t.chat_id=c.id)
+             OR (state->>'phase'='draft' AND state->>'taskId' IS NULL))
+           AND NOT EXISTS(SELECT 1 FROM inspection_tasks t WHERE t.chat_id=c.id AND t.status NOT IN ${terminalSql})`, [id]);
+        return rowCount === 1;
+      });
     },
     async archive(id) {
-      const { rowCount } = await pool.query(
-        `UPDATE inspection_chats SET archived_at=COALESCE(archived_at, now())
-         WHERE id=$1 AND deleted_at IS NULL AND state->>'phase' IN ('completed', 'canceled', 'failed')`, [id]);
-      return rowCount === 1;
+      return transaction(async db => {
+        await db.query('SELECT id FROM inspection_chats WHERE id=$1 FOR UPDATE', [id]);
+        const { rowCount } = await db.query(`UPDATE inspection_chats c SET archived_at=COALESCE(archived_at, now())
+         WHERE id=$1 AND deleted_at IS NULL`, [id]);
+        return rowCount === 1;
+      });
     },
     async findTurn(id, turnId) {
       const { rows } = await pool.query(
         'SELECT id, role, body FROM inspection_chat_messages WHERE chat_id=$1 AND turn_id=$2', [id, turnId]);
       return rows;
     },
-    async beginTurn(id, text, turnId, action) {
+    async beginTurn(id, text, turnId, action, uiScopeArea) {
       const { rows } = await pool.query(
         `INSERT INTO inspection_chat_messages(chat_id,role,body,turn_id) VALUES ($1,'user',$2,$3)
          ON CONFLICT (chat_id, turn_id, role) WHERE turn_id IS NOT NULL DO NOTHING RETURNING id`,
-        [id, { text, ...(action && { action }) }, turnId]);
+        [id, { text, ...(action && { action }), ...(uiScopeArea && { ui_scope_area: uiScopeArea }) }, turnId]);
       if (rows.length) return { userMessageId: rows[0].id };
       const existing = await pool.query(
         'SELECT id, role, body FROM inspection_chat_messages WHERE chat_id=$1 AND turn_id=$2', [id, turnId]);
       return { existing: existing.rows };
     },
-    async checkpointDispatch(session, command) {
-      await transaction(async connection => {
-        await connection.query('UPDATE inspection_chats SET state=$2 WHERE id=$1', [session.id, session]);
-        await connection.query(`
-          INSERT INTO inspection_tasks (chat_id, device_id, status, command)
-          VALUES ($1,$2,'dispatch_unknown',$3)
-          ON CONFLICT (chat_id) DO UPDATE SET status=EXCLUDED.status, command=EXCLUDED.command,
-            device_task_id=NULL, updated_at=now()
-        `, [session.id, session.deviceId, command]);
-      });
+    async readQueryDrafts(id) {
+      const { rows } = await pool.query(`SELECT body->'card' AS card, created_at AS "createdAt"
+        FROM inspection_chat_messages WHERE chat_id=$1 AND role='assistant' AND body->'card'->>'kind'='submit'
+        ORDER BY id DESC`, [id]);
+      return rows.map(({ card, createdAt }) => ({ ...card, createdAt: card.createdAt ?? createdAt ?? (card.expiresAt - 60_000), state: 'closed' }));
     },
-    async commitReply(session, reply, observation, turnId) {
+    async commitReply(session, reply, turnId, confirmationId = null, replaceId = null, { readonly } = {}) {
       return transaction(async connection => {
-        await connection.query('UPDATE inspection_chats SET state=$2 WHERE id=$1', [session.id, session]);
-        if (observation) {
-          await connection.query(`
-            UPDATE inspection_tasks SET device_task_id=$2, status=$3, updated_at=now()
-            WHERE chat_id=$1 AND (status NOT IN ('completed','canceled','failed') OR status=$3)
-          `, [session.id, observation.taskId, observation.status]);
+        if (!readonly) {
+          const { rowCount } = await connection.query(`UPDATE inspection_chats SET state=CASE WHEN $3::boolean THEN $2::jsonb
+          ELSE ($2::jsonb - 'pending') || jsonb_build_object('pending', CASE
+            WHEN state->'pending'->>'id'=$4 THEN NULL ELSE state->'pending' END) END WHERE id=$1
+            AND (NOT $3::boolean OR $4::text IS NULL OR state->'pending'->>'id'=$4)
+            AND ($5::text IS NULL OR (deleted_at IS NULL AND archived_at IS NULL AND state->'pending'->>'id'=$5
+              AND state->'pending'->>'state'='proposed'
+              AND (state->'pending'->>'expiresAt')::bigint > extract(epoch FROM clock_timestamp()) * 1000))`,
+            [session.id, persisted(session), Boolean(reply.card), confirmationId, replaceId]);
+          if (!rowCount) throw Object.assign(new Error('这张卡片已失效，请重新核对任务。'), { status: 409 });
+          await writeOperation(connection, session);
         }
         const { rows } = await connection.query(
           "INSERT INTO inspection_chat_messages(chat_id,role,body,turn_id) VALUES ($1,'assistant',$2,$3) RETURNING id",
           [session.id, reply, turnId]);
         return rows[0].id;
       });
-    },
-    async listTasks(deviceId, limit, offset) {
-      const { rows } = await pool.query(`
-        SELECT tasks.chat_id AS "chatId", tasks.device_id AS "deviceId", tasks.device_task_id AS "taskId",
-          tasks.status, tasks.command, tasks.updated_at AS "updatedAt", chats.state->>'title' AS title,
-          chats.deleted_at IS NOT NULL AS "chatDeleted", chats.archived_at IS NOT NULL AS "chatArchived"
-        FROM inspection_tasks tasks JOIN inspection_chats chats ON chats.id=tasks.chat_id
-        WHERE tasks.device_id=$1 ORDER BY tasks.updated_at DESC, tasks.chat_id LIMIT $2 OFFSET $3
-      `, [deviceId, limit, offset]);
-      return rows;
     },
     async history(id, limit, before = null) {
       const { rows } = await pool.query(

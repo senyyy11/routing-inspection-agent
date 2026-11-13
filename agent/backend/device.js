@@ -5,9 +5,11 @@ import mqtt from 'mqtt';
 export const prefix = 'inspection/demo';
 export const requestTopic = id => `${prefix}/${id}/requests`;
 export const replyTopic = id => `${prefix}/${id}/replies`;
+export const runEventTopic = id => `${prefix}/${id}/run-events`;
+export const taskEventTopic = id => `${prefix}/${id}/task-events`;
 const replyTimeout = 4000;
 const maxReplyBytes = 1024 * 1024;
-const mutations = new Set(['create', 'cancel', 'interrupt']);
+const mutations = new Set(['create', 'cancel', 'interrupt', 'cancel_pending']);
 
 export class DeviceError extends Error {
   constructor(message, { notSent = false } = {}) {
@@ -18,7 +20,7 @@ export class DeviceError extends Error {
 }
 
 function validReply(action, result) {
-  if (action === 'device_status') return typeof result.state === 'string';
+  if (action === 'device_status') return Boolean(result && typeof result === 'object' && !Array.isArray(result));
   if (typeof result.status !== 'string') return false;
   for (const key of ['results', 'alarms']) {
     if (result[key] != null && (!Array.isArray(result[key]) || result[key].some(value => typeof value !== 'string'))) return false;
@@ -27,11 +29,12 @@ function validReply(action, result) {
     && typeof image.url === 'string' && (image.label == null || typeof image.label === 'string')));
 }
 
-export async function openDevice(url) {
+export async function openDevice(url, onRunEvent, onTaskEvent) {
   const client = mqtt.connect(url, { connectTimeout: 5000, queueQoSZero: false, resubscribe: false });
   client.on('error', error => console.error('MQTT:', error.code ?? error.name));
   const pending = new Map();
   const responseFilter = `${prefix}/+/replies`;
+  const filters = [responseFilter, ...(onRunEvent ? [runEventTopic('+')] : []), ...(onTaskEvent ? [taskEventTopic('+')] : [])];
   let ready = false;
   function disconnect() {
     ready = false;
@@ -44,10 +47,10 @@ export async function openDevice(url) {
       reject(new Error('无法连接 MQTT Broker。'));
     }, 7000);
     let starting = true;
-    client.on('connect', () => client.subscribe(responseFilter, { qos: 1 }, (error, granted) => {
+    client.on('connect', () => client.subscribe(filters, { qos: 1 }, (error, granted) => {
       if (!client.connected && !error) return;
       clearTimeout(timer);
-      ready = !error && granted?.[0]?.topic === responseFilter && granted[0].qos <= 2;
+      ready = !error && filters.every(filter => granted?.some(item => item.topic === filter && item.qos <= 2));
       if (starting) {
         starting = false;
         if (ready) resolve();
@@ -62,9 +65,21 @@ export async function openDevice(url) {
     if (packet.retain || bytes.length > maxReplyBytes) return;
     try {
       const result = JSON.parse(bytes.toString());
+      const deviceId = topic.split('/')[2];
+      if (onRunEvent && topic === runEventTopic(deviceId) && validReply('status', result)) {
+        void Promise.resolve().then(() => onRunEvent(deviceId, result))
+          .catch(error => console.error('Run event:', error.code ?? error.name));
+        return;
+      }
+      if (onTaskEvent && topic === taskEventTopic(deviceId) && typeof result?.taskId === 'string'
+        && result.taskId.trim() && result.taskId.length <= 256 && validReply('status', result)) {
+        void Promise.resolve().then(() => onTaskEvent(deviceId, result))
+          .catch(error => console.error('Task event:', error.code ?? error.name));
+        return;
+      }
       const request = pending.get(result?.requestId);
       if (request && topic === replyTopic(request.deviceId)) {
-        if (validReply(request.action, result)) request.finish(null, result);
+        if (validReply(request.action, result) && (!request.taskId || result.taskId == null || result.taskId === request.taskId)) request.finish(null, result);
         else request.finish(new DeviceError('设备回执格式无效。'));
       }
     } catch {
@@ -78,23 +93,25 @@ export async function openDevice(url) {
       disconnect();
       return closing ??= client.endAsync(true);
     },
-    async call(deviceId, action, data) {
+    async call(deviceId, action, data, { timeoutMs = replyTimeout } = {}) {
       if (!ready || !client.connected) throw new DeviceError('MQTT 通道未就绪，指令未发送。', { notSent: true });
       const requestId = randomUUID();
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => finish(new DeviceError('设备回执超时，执行状态未知。')), replyTimeout);
+        const timer = setTimeout(() => finish(new DeviceError('设备回执超时，执行状态未知。')), timeoutMs);
         function finish(error, result) {
           if (!pending.delete(requestId)) return;
           clearTimeout(timer);
           if (error) reject(error);
           else resolve(result);
         }
-        pending.set(requestId, { deviceId, action, finish });
+        pending.set(requestId, { deviceId, action, taskId: data?.taskId, finish });
         // Mutations wait for the business reply and must never be replayed by MQTT.js after reconnect.
         const qos = mutations.has(action) ? 0 : 1;
         try {
+          const planned = action === 'create' && data?.run_id && data.run_kind !== 'one_off' ? Date.parse(data.startAt) : NaN;
+          const expiresAt = Math.min(Date.now() + timeoutMs, Number.isFinite(planned) ? planned : Infinity);
           client.publish(requestTopic(deviceId), JSON.stringify({
-            ...data, requestId, action, expiresAt: Date.now() + replyTimeout
+            ...data, requestId, action, expiresAt
           }), { qos, retain: false }, error => {
             if (error) finish(new DeviceError('MQTT 发送失败，未取得设备回执。'));
           });

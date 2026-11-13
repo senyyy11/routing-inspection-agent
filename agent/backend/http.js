@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { conversationEvents } from './events.js';
+import { serveTaskEvents } from './task-stream.js';
 
 const assets = new Map([
   ['/', ['../ui/index.html', 'text/html']],
@@ -33,9 +34,11 @@ async function readBody(request) {
   }
 }
 
-export function createHttpServer(conversations, isReady) {
+export function createHttpServer(conversations, isReady, schedules) {
   let browserBundle;
-  return createServer({
+  const taskStreams = new Set();
+  let draining = false;
+  const server = createServer({
     headersTimeout: 10000, requestTimeout: 15000, connectionsCheckingInterval: 1000
   }, async (req, res) => {
     res.setTimeout(45000, () => res.destroy());
@@ -50,6 +53,36 @@ export function createHttpServer(conversations, isReady) {
 
     try {
       const { pathname, searchParams } = new URL(req.url, 'http://localhost');
+      if (schedules && pathname === '/api/schedules' && req.method === 'GET') {
+        return json(200, { enabled: schedules.enabled, siteTimeZone: schedules.siteTimeZone,
+          schedules: await schedules.list(searchParams.get('includeDeleted') === 'true'),
+          notifications: await schedules.notifications() });
+      }
+      if (schedules && pathname === '/api/schedules/notifications' && req.method === 'GET') {
+        return json(200, { notifications: await schedules.notifications() });
+      }
+      if (schedules && pathname === '/api/schedules/proposals' && req.method === 'POST') {
+        return json(201, await schedules.makeProposal(await readBody(req)));
+      }
+      const proposalId = pathname.match(/^\/api\/schedules\/proposals\/([a-f0-9-]+)\/confirm$/)?.[1];
+      if (schedules && proposalId && req.method === 'POST') return json(200, await schedules.confirm(proposalId));
+      const draftId = pathname.match(/^\/api\/schedules\/proposals\/([a-f0-9-]+)\/dismiss$/)?.[1];
+      if (schedules && draftId && req.method === 'POST') {
+        await schedules.dismiss(draftId);
+        res.writeHead(204);
+        return res.end();
+      }
+      const schedule = pathname.match(/^\/api\/schedules\/([a-f0-9-]+)(?:\/(runs|pause|resume|delete))?$/);
+      if (schedules && schedule) {
+        const [, id, action] = schedule;
+        if (req.method === 'GET' && action === 'runs') return json(200, { runs: await schedules.runs(id) });
+        if (req.method === 'GET' && !action) return json(200, await schedules.get(id));
+        if (req.method === 'POST' && action && action !== 'runs') {
+          await schedules.change(id, action);
+          res.writeHead(204);
+          return res.end();
+        }
+      }
       if (req.method === 'GET' && pathname === '/health/live') return json(200, { status: 'live' });
       if (req.method === 'GET' && pathname === '/health/ready') {
         const ready = await isReady();
@@ -68,8 +101,11 @@ export function createHttpServer(conversations, isReady) {
       if (pathname === '/api/tasks' && req.method === 'GET') {
         return json(200, await conversations.tasks(searchParams.get('deviceId'), searchParams.get('offset')));
       }
+      if (pathname === '/api/device-overview' && req.method === 'GET') {
+        return json(200, await conversations.deviceOverview(searchParams.get('deviceId')));
+      }
       if (pathname === '/api/chats') {
-        if (req.method === 'GET') return json(200, await conversations.list());
+        if (req.method === 'GET') return json(200, await conversations.list(searchParams.get('archived') === '1'));
         if (req.method === 'POST') return json(201, await conversations.create((await readBody(req)).deviceId));
       }
       const archiveId = pathname.match(/^\/api\/chats\/([a-f\d-]+)\/archive$/)?.[1];
@@ -78,9 +114,17 @@ export function createHttpServer(conversations, isReady) {
         res.writeHead(204);
         return res.end();
       }
+      const taskChatId = pathname.match(/^\/api\/chats\/([a-f\d-]+)\/task\/events$/)?.[1];
+      if (taskChatId && req.method === 'GET') {
+        if (draining) return json(503, { error: '服务正在停止。' });
+        taskStreams.add(res);
+        res.once('close', () => taskStreams.delete(res));
+        if (await serveTaskEvents(res, taskChatId, conversations.taskEventStore, req.headers['last-event-id']) || res.destroyed) return;
+        return json(404, { error: '会话不存在。' });
+      }
       const id = pathname.match(/^\/api\/chats\/([a-f\d-]+)$/)?.[1];
       if (!id) return json(404, { error: '页面不存在。' });
-      if (req.method === 'GET') return json(200, await conversations.read(id, searchParams.get('before')));
+      if (req.method === 'GET') return json(200, await conversations.read(id, searchParams.get('before'), searchParams.get('resetQueryFocus') === '1'));
       if (req.method === 'DELETE') {
         await conversations.remove(id);
         res.writeHead(204);
@@ -105,4 +149,9 @@ export function createHttpServer(conversations, isReady) {
       return json(500, { error: '请求处理失败，请查看服务日志。' });
     }
   });
+  server.closeTaskStreams = () => {
+    draining = true;
+    for (const stream of taskStreams) stream.destroy();
+  };
+  return server;
 }
