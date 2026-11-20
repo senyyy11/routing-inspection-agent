@@ -186,11 +186,24 @@ export const queryRegistry = {
       const runs = await c.scheduleService.runs(c.item.id);
       return runs.slice(0, c.legacy?.listRuns ? 10 : 1).map(run => `${queryTime(run.planned_at, c.item.config.timing.timeZone, c.now)} · ${scheduleRun[run.state] ?? '状态未记录'}`).join('\n') || '暂无执行记录';
     }),
-    route: attr('路线', c => `${routeDescription(c.item.config.params?.route)}：${(c.item.currentPoints ?? []).join(' → ') || '没有可用点位'}`),
+    route: attr('路线', c => {
+      const params = c.item.config.params;
+      const label = params?.routeState?.origin === 'edited' ? '固定点位' : routeDescription(params?.route);
+      return `${label}：${(c.item.currentPoints ?? []).join(' → ') || '没有可用点位'}`;
+    }),
     status: attr('状态', c => scheduleStates[c.item.state] ?? '状态未记录')
   } },
-  capability: { label: '巡检助手', attributes: {
-    skills: attr('支持的技能', c => Object.values(c.catalog.skills ?? { inspection: inspectionSkill }).map(skill => skill.name).join('、'))
+  assistant: { label: '当前使用的模型', attributes: {
+    model: attr('', ({ model }) => {
+      const reported = model?.reported;
+      if (typeof reported === 'string' && /^[\w.~:/+-]{1,160}$/.test(reported) && !reported.includes('://')) return reported;
+      const configured = model?.requested;
+      return typeof configured === 'string' && /^[\w.~:/+-]{1,160}$/.test(configured) && !configured.includes('://')
+        ? `${configured}（以配置为准，服务商未返回具体版本）` : '尚未配置模型';
+    })
+  } },
+  capability: { label: '我可以', attributes: {
+    skills: attr('', c => Object.values(c.catalog.skills ?? { inspection: inspectionSkill }).map(skill => skill.name).join('、'))
   } }
 };
 

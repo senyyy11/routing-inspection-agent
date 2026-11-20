@@ -14,15 +14,16 @@ const validId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 function withRoutePreview(proposal, prepared) {
   const { startAt, ...command } = prepared.command;
   const { timing, ...params } = prepared.draft;
-  const { locations, groups, notices, pointStates } = prepared;
+  const { locations, groups, notices, pointStates, routeDiff } = prepared;
   return { ...proposal,
     config: { ...proposal.config, params, command, routeSnapshot: {
       route: params.route, resolved_points: command.points.map(point => point.pointId), groups,
       notices: notices.map(item => item.code), names: locations.map(p => ({ id: p.point_id, name: p.name })),
       route_snapshot_hash: routeHash(commandKey(command, 'immediate'), pointStates), expanded_at: new Date().toISOString()
     } },
-    details: { ...proposal.details, points: locations.map(point => point.name), locations, groups, notices,
-      dynamicRoute: params.route.selectors.some(selector => selector.mode !== 'explicit'), count: command.count, priority: command.priority,
+    details: { ...proposal.details, points: locations.map(point => point.name), locations, groups, notices, routeDiff,
+      fixedRoute: params.routeState?.origin === 'edited',
+      dynamicRoute: params.routeState?.origin !== 'edited' && params.route.selectors.some(selector => selector.mode !== 'explicit'), count: command.count, priority: command.priority,
       priority_source: params.priority_source }
   };
 }
@@ -61,7 +62,7 @@ export function scheduleService(store, defaultCatalog, enabled, siteTimeZone = '
     if (rule && !params.route && !params.points) params = { ...rule.config.params, ...params };
     else if (rule && params.priority == null) params = { ...params, priority: rule.config.command.priority,
       priority_source: rule.config.params?.priority_source ?? 'unknown' };
-    const fields = Object.fromEntries(['route', 'points', 'area', 'detection', 'count', 'priority', 'priority_source', 'routeBindings', 'routeScopeArea']
+    const fields = Object.fromEntries(['route', 'routeState', 'points', 'area', 'detection', 'count', 'priority', 'priority_source', 'routeBindings', 'routeScopeArea']
       .filter(key => Object.hasOwn(params, key)).map(key => [key, params[key]]));
     const prepared = prepareInspection({ ...fields, timing: 'immediate' }, catalog, deviceId, undefined, { displayScopeArea: uiScopeArea });
     let timing;

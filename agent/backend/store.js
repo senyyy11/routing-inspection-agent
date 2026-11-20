@@ -38,6 +38,12 @@ export async function openStore(connectionString) {
         created_at timestamptz NOT NULL DEFAULT now(),
         updated_at timestamptz NOT NULL DEFAULT now()
       );
+      CREATE TABLE IF NOT EXISTS inspection_requests (
+        chat_id text NOT NULL REFERENCES inspection_chats(id), client_request_id text NOT NULL,
+        record jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY(chat_id, client_request_id)
+      );
+      CREATE INDEX IF NOT EXISTS inspection_requests_latest ON inspection_requests(chat_id,updated_at DESC);
       `);
       await migrateTasks(db);
       await migratePoints(db);
@@ -64,7 +70,7 @@ export async function openStore(connectionString) {
   }
 
   function persisted(session) {
-    const { tasks, taskVersion, canDelete, canArchive, taskId, ...state } = session;
+    const { tasks, taskVersion, canDelete, canArchive, taskId, request, draftBase, ...state } = session;
     // A dispatch checkpoint is persisted in the task table, not in the chat JSON.
     return { ...state, phase: 'draft' };
   }
@@ -144,7 +150,11 @@ export async function openStore(connectionString) {
       const uncertain = snapshot.tasks.some(task => task.status === 'dispatch_unknown')
         || (!snapshot.tasks.length && rows[0].state.phase === 'dispatch_unknown');
       return { ...view, phase: uncertain ? 'dispatch_unknown' : 'draft',
-        tasks: snapshot.tasks, taskVersion: snapshot.version };
+        tasks: snapshot.tasks, taskVersion: snapshot.version,
+        draftBase: { id: rows[0].state.taskDraft?.draft_id ?? null,
+          version: rows[0].state.draftVersion ?? rows[0].state.taskDraft?.version ?? 0,
+          pendingId: rows[0].state.pending?.id ?? null, pendingState: rows[0].state.pending?.state ?? null,
+          operation: rows[0].state.operation ?? null } };
     },
     async list(archived = false) {
       const { rows } = await pool.query(
@@ -176,12 +186,35 @@ export async function openStore(connectionString) {
         'SELECT id, role, body FROM inspection_chat_messages WHERE chat_id=$1 AND turn_id=$2', [id, turnId]);
       return rows;
     },
+    async saveRequest(id, requestId, record) {
+      await pool.query(`INSERT INTO inspection_requests(chat_id,client_request_id,record) VALUES($1,$2,$3)
+        ON CONFLICT(chat_id,client_request_id) DO UPDATE SET record=EXCLUDED.record,updated_at=now()`,
+        [id, requestId, record]);
+    },
+    async requestState(id) {
+      const { rows: [row] } = await pool.query(`SELECT record FROM inspection_requests WHERE chat_id=$1
+        ORDER BY updated_at DESC LIMIT 1`, [id]);
+      if (!row) return null;
+      const record = row.record;
+      if (['pending', 'queued'].includes(record.state) && Date.parse(record.deadline_at) <= Date.now()) {
+        const failed = { ...record, state: 'failed', error: '上次请求未完成，请重试。', finished_at: new Date().toISOString() };
+        await pool.query(`UPDATE inspection_requests SET record=$3,updated_at=now()
+          WHERE chat_id=$1 AND client_request_id=$2 AND record->>'state' IN ('pending','queued')`,
+          [id, record.client_request_id, failed]);
+        return failed;
+      }
+      return record;
+    },
     async beginTurn(id, text, turnId, action, uiScopeArea) {
       const { rows } = await pool.query(
         `INSERT INTO inspection_chat_messages(chat_id,role,body,turn_id) VALUES ($1,'user',$2,$3)
          ON CONFLICT (chat_id, turn_id, role) WHERE turn_id IS NOT NULL DO NOTHING RETURNING id`,
         [id, { text, ...(action && { action }), ...(uiScopeArea && { ui_scope_area: uiScopeArea }) }, turnId]);
-      if (rows.length) return { userMessageId: rows[0].id };
+      if (rows.length) {
+        await pool.query(`UPDATE inspection_chats SET state=jsonb_set(state,'{title}',to_jsonb($2::text))
+          WHERE id=$1 AND state->>'title' IS NULL`, [id, text.slice(0, 28)]);
+        return { userMessageId: rows[0].id };
+      }
       const existing = await pool.query(
         'SELECT id, role, body FROM inspection_chat_messages WHERE chat_id=$1 AND turn_id=$2', [id, turnId]);
       return { existing: existing.rows };
@@ -192,17 +225,30 @@ export async function openStore(connectionString) {
         ORDER BY id DESC`, [id]);
       return rows.map(({ card, createdAt }) => ({ ...card, createdAt: card.createdAt ?? createdAt ?? (card.expiresAt - 60_000), state: 'closed' }));
     },
-    async commitReply(session, reply, turnId, confirmationId = null, replaceId = null, { readonly } = {}) {
+    async commitReply(session, reply, turnId, confirmationId = null, replaceId = null, { readonly, supersededId = null, baseDraft } = {}) {
       return transaction(async connection => {
         if (!readonly) {
+          if (baseDraft) {
+            const { rows: [current] } = await connection.query('SELECT state FROM inspection_chats WHERE id=$1 FOR UPDATE', [session.id]);
+            const state = current?.state;
+            const version = state?.draftVersion ?? state?.taskDraft?.version ?? 0;
+            const draftId = state?.taskDraft?.draft_id ?? null;
+            if (version !== baseDraft.version || draftId !== baseDraft.id
+              || (state?.pending?.id ?? null) !== baseDraft.pendingId || (state?.pending?.state ?? null) !== baseDraft.pendingState
+              || JSON.stringify(state?.operation ?? null) !== JSON.stringify(baseDraft.operation)) {
+              throw Object.assign(new Error('任务内容在你发出消息后发生了变化，请重新说明修改内容。'),
+                { status: 409, code: 'DRAFT_VERSION_CONFLICT', currentState: state });
+            }
+          }
           const { rowCount } = await connection.query(`UPDATE inspection_chats SET state=CASE WHEN $3::boolean THEN $2::jsonb
           ELSE ($2::jsonb - 'pending') || jsonb_build_object('pending', CASE
+            WHEN state->'pending'->>'id'=$6 THEN $2::jsonb->'pending'
             WHEN state->'pending'->>'id'=$4 THEN NULL ELSE state->'pending' END) END WHERE id=$1
             AND (NOT $3::boolean OR $4::text IS NULL OR state->'pending'->>'id'=$4)
             AND ($5::text IS NULL OR (deleted_at IS NULL AND archived_at IS NULL AND state->'pending'->>'id'=$5
               AND state->'pending'->>'state'='proposed'
               AND (state->'pending'->>'expiresAt')::bigint > extract(epoch FROM clock_timestamp()) * 1000))`,
-            [session.id, persisted(session), Boolean(reply.card), confirmationId, replaceId]);
+            [session.id, persisted(session), Boolean(reply.card), confirmationId, replaceId, supersededId]);
           if (!rowCount) throw Object.assign(new Error('这张卡片已失效，请重新核对任务。'), { status: 409 });
           await writeOperation(connection, session);
         }

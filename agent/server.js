@@ -12,6 +12,8 @@ import { scheduleWorker, startScheduleQueue } from './backend/schedule-worker.js
 import { locationThresholds } from './core/location-resolver.js';
 import { readPointCatalog } from './backend/point-store.js';
 import { deviceQuerySettings } from './backend/device-query-service.js';
+import { requestSettings } from './backend/request-manager.js';
+import { createTurnLogger } from './backend/turn-log.js';
 
 export async function start(env = process.env) {
   if (!env.DATABASE_URL) throw new Error('请设置 DATABASE_URL，指向本应用使用的 PostgreSQL 数据库。');
@@ -35,7 +37,8 @@ export async function start(env = process.env) {
     conversations = createConversations({
       store, device: device.call, catalog, loadCatalog, schedules, runTurn: createAgent(catalog, createInterpreter(catalog, env), schedules),
       mode: env.MODEL_BASE_URL ? 'model' : 'controls',
-      modelName: env.MODEL_BASE_URL ? env.MODEL_NAME : null, deviceQueryConfig: deviceQuerySettings(env)
+      modelName: env.MODEL_BASE_URL ? env.MODEL_NAME : null, deviceQueryConfig: deviceQuerySettings(env),
+      requestConfig: requestSettings(env), queryLog: createTurnLogger(env)
     });
     let closing;
     const server = createHttpServer(conversations, async () => {

@@ -1,4 +1,6 @@
-export const inspectionSkill = { name: '巡检', default_priority: 'normal' };
+export const inspectionSkill = { name: '巡检', default_priority: 'normal',
+  required_slots: ['target_device', 'skill', 'route', 'execute_at', 'priority'],
+  defaults: { execute_at: 'immediate', priority: 'normal' } };
 export const priorities = ['low', 'normal', 'high'];
 export const priorityLabels = { low: '低', normal: '普通', high: '高' };
 
@@ -12,3 +14,5 @@ export function priorityLabel(priority, source) {
   if (!label) return '没有保存优先级';
   return source === 'default' ? `${label}（默认）` : source === 'user' ? `${label}（用户指定）` : `${label}（来源未记录）`;
 }
+
+export const stopPhrases = ['停', '停下', '急停', '算了', '取消'];

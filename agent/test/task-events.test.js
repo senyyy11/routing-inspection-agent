@@ -56,8 +56,8 @@ test('cross-instance interruption updates only the targeted task, with durable S
     const events = parseEvents(response.body)[Symbol.asyncIterator]();
     return { next: async () => (await events.next()).value, stop: () => abort.abort() };
   }
-  const action = (url, type, fields = {}) => api(url, { action: { type, ...fields } });
-  const confirm = (url, proposal, choice = 'submit') => action(url, 'confirm', { id: proposal.reply.card.id, choice });
+  const action = (url, type, fields = {}) => api(url, { action: { type, ...(type === 'default_route' && { draft_id: null, target_device: 'dog-001' }), ...fields } });
+  const confirm = (url, proposal, choice = 'submit') => action(url, 'confirm', { id: proposal.reply.card.id, choice, draft_id: proposal.reply.card.draftId ?? null, draft_version: proposal.reply.card.draftVersion ?? 0 });
   try {
     const a = await instance();
     const b = await instance();

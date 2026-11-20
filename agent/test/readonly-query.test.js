@@ -106,27 +106,28 @@ test('a read-only turn logs the raw model output, reference, reader, and reply w
   const harness = createConversations({ catalog, runTurn: createAgent(catalog, createInterpreter(catalog,
     { MODEL_BASE_URL: 'https://test.invalid', MODEL_NAME: 'mock' })), queryLog: event => logs.push(event),
   device: () => assert.fail('platform query contacted the device'), store: {
-    get: async () => structuredClone(session), history: async () => [], beginTurn: async () => ({ userMessageId: 'user' }),
+    findTurn: async () => [], get: async () => structuredClone(session), history: async () => [], beginTurn: async () => ({ userMessageId: 'user' }),
     commitReply: async (...args) => { commits.push(args.at(-1)); return 'assistant'; }
   } });
   const response = await harness.send('chat', { text: '默认路线的任务优先级是什么' }, () => {});
   assert.deepEqual(response.session.draft, session.draft);
   assert.deepEqual(response.session.pending, session.pending);
-  assert.deepEqual(commits, [{ readonly: true }]);
-  assert.deepEqual(logs[0].evidence.map(item => item.event), ['model_output', 'query_reference', 'query_reader', 'query_reply']);
-  assert.equal(logs[0].evidence[0].detail.content, content);
+  assert.equal(commits[0].readonly, true);
+  assert.equal(commits[0].supersededId, null);
+  assert.deepEqual(logs[0].evidence.map(item => item.event), ['model_metadata', 'model_output', 'model_validation', 'intent_route', 'query_reference', 'query_reader', 'query_reply', 'draft_change']);
+  assert.equal(logs[0].evidence.find(item => item.event === 'model_output').detail.content, content);
   assert.equal(logs[0].reply, response.reply.text);
 });
 
 test('an unstructured system answer and a model-generated ID are rejected before any reader runs', async t => {
   const outputs = [{ intent: 'unknown', reply: '优先级是最高级。' }, { intent: 'query', queries: [query('task', 'status', 'id', task.id)] }];
-  t.mock.method(globalThis, 'fetch', async () => Response.json({ choices: [{ message: { content: JSON.stringify(outputs.shift()) } }] }));
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ choices: [{ message: { content: JSON.stringify(outputs.length > 1 ? outputs.shift() : outputs[0]) } }] }));
   const run = createAgent(catalog, createInterpreter(catalog, { MODEL_BASE_URL: 'https://test.invalid', MODEL_NAME: 'mock' }));
   for (let index = 0; index < 2; index++) {
     const result = await run({ session: { deviceId: 'dog-001', draft: {}, tasks: [task] }, text: '默认路线的优先级是什么', history: [],
       tools: { readTask: () => assert.fail('a rejected query reached a reader') } });
-    assert.equal(result.readonly, true);
-    assert.match(result.text, /请说明想查询的对象和信息/);
+    assert.equal(result.fallback.reason === 'model_unknown' || result.fallback.reason === 'schema_invalid_after_retry', true);
+    assert.match(result.text, /你是想查询信息，还是下发任务/);
     assert.doesNotMatch(result.text, /最高级|08d4a1bd/);
   }
 });
@@ -143,6 +144,6 @@ test('schedule and capability readers use their own data sources', async () => {
   const result = await readQueries([query('schedule', 'list'), { ...query('schedule', 'route', 'named', '每天'), attributes: ['route', 'last_run', 'next_run', 'status'] },
     query('capability', 'skills')], context);
   assert.deepEqual(result.queryResults.map(item => item.status), ['ok', 'ok', 'ok']);
-  assert.match(result.text, /每天 08:00.*默认路线：东门.*已完成.*08:00.*已启用[\s\S]*巡检助手：支持的技能：巡检/);
+  assert.match(result.text, /每天 08:00.*默认路线：东门.*已完成.*08:00.*已启用[\s\S]*我可以：巡检/);
   assert.ok(!result.text.includes(id));
 });

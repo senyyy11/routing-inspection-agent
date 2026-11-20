@@ -62,7 +62,7 @@ function setup(answer = { state: 'idle' }, configuration = catalog) {
   const agent = createAgent(configuration);
   const run = async input => finish(await agent({ session, input, tools: { ...tools,
     readTask: (item, name) => device(item.deviceId ?? session.deviceId, name, { taskId: item.taskId }) } }));
-  const choose = async choice => finish(await executeConfirmation(session, { id: session.pending.id, choice }, tools, checkpoints, configuration));
+  const choose = async choice => finish(await executeConfirmation(session, { id: session.pending.id, choice, draft_id: session.pending.draftId ?? null, draft_version: session.pending.draftVersion ?? 0 }, tools, checkpoints, configuration));
   return { session, calls, run, choose };
 }
 
@@ -159,7 +159,7 @@ test('a missing creation receipt cannot trigger a duplicate create', async () =>
   });
   const planned = await handle(session, { ...draft, timing: 'scheduled', startAt: '2099-01-01T00:00:00Z' }, tools, catalog);
   await issueConfirmation(session, planned.proposal, tools);
-  const confirmation = { id: session.pending.id, choice: 'submit' };
+  const confirmation = { id: session.pending.id, choice: 'submit', draft_id: session.pending.draftId ?? null, draft_version: session.pending.draftVersion ?? 0 };
   assert.match((await executeConfirmation(session, confirmation, tools, checkpoints, catalog)).text, /待核实/);
   assert.equal(session.phase, 'dispatch_unknown');
   await assert.rejects(executeConfirmation(session, confirmation, tools, checkpoints, catalog), { status: 409 });

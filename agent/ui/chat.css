@@ -151,6 +151,9 @@ h1 { font: 600 clamp(29px, 5vw, 47px)/1.25 Georgia, "Songti SC", SimSun, serif; 
 .task-choices footer, .task-state-card footer { margin-top: 8px; }
 .task-state-card small, .task-choices button { overflow-wrap: anywhere; }
 .proposal-hint { margin: 8px 0 12px; font-size: 13px; color: var(--muted); }
+.cross-device-hint { margin: 8px 0 12px; padding: 9px 12px; border-radius: 7px; background: #fff0cf; color: #735015; font-size: 13px; }
+.draft-target { padding: 4px 10px; color: var(--muted); font-size: 12px; }
+.draft-target--cross { color: #735015; }
 .schedule-page { min-height: 0; flex: 1; overflow: auto; width: min(100% - 32px, var(--content)); align-self: center; padding: 16px 0 36px; }
 .schedule-page > header, .schedule-page footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .schedule-page > header { justify-content: space-between; }
@@ -181,3 +184,12 @@ h1 { font: 600 clamp(29px, 5vw, 47px)/1.25 Georgia, "Songti SC", SimSun, serif; 
   .message { font-size: 14px; gap: 7px; }
   .suggestion { font-size: 12px; padding: 8px; }
 }
+.route-difference { margin-top: 10px; font-size: .9em; }
+.route-difference--warning { padding: 8px 10px; border-radius: 6px; background: #fff1cf; color: #704610; }
+.session-indicator { margin-left: auto; flex: 0 0 auto; font-size: 11px; color: #806e47; }
+.session-indicator--completed_unseen { color: #9d4b2f; font-weight: 600; }
+.session-indicator--failed { color: #a3362b; }
+.message-debug { display: block; margin-top: 8px; color: #82796b; font-size: 11px; overflow-wrap: anywhere; }
+.debug-setting { display: flex; align-items: center; gap: 6px; padding: 8px 14px; font-size: 12px; }
+.settings-toggle { margin: 6px 14px; align-self: flex-start; }
+.stop-generation { margin: 0 0 8px; }

@@ -13,11 +13,6 @@ const attrs = subject => Object.keys(queryRegistry[subject].attributes);
 export const queryCatalog = Object.keys(queryRegistry).map(subject => `${subject}: ${attrs(subject).join(', ')}`).join('；');
 export const queryHelp = '请说明想查询的对象和信息，例如「默认路线有哪些点位」或「上一个任务的优先级」。';
 
-// Guard the free-reply boundary. A rejected free reply never selects a reader.
-export function requiresQuery(text) {
-  return /路线|任务|巡检|设备|机器狗|[一二三四五六七八九十\d]号狗|点位|定时|优先级|电量|告警|进度|检测项|确认卡|能做什么|支持什么|可用操作/u.test(text);
-}
-
 export function validateQueries(queries, fromUi = false) {
   if (!Array.isArray(queries) || queries.length < 1 || queries.length > 3) return null;
   const result = [];
@@ -77,6 +72,7 @@ export function legacyQuery(input) {
   const device_scope = input.device?.scope === 'all' ? { scope: 'all' } : input.device
     ? { scope: 'named', names: input.device.device_ids } : undefined;
   const query = (subject, attributes, ref = { kind: 'none' }, extra = {}) => ({ subject, attributes, ref, ...extra });
+  if (input.intent === 'model_info') return { queries: [query('assistant', ['model'])] };
   if (Object.hasOwn(deviceAttributes, input.intent) || (input.intent === 'alarms' && input.device && ref.kind === 'none')) {
     return { queries: [query('device', [deviceAttributes[input.intent] ?? 'alarms'], undefined, { device_scope })] };
   }
@@ -111,7 +107,8 @@ export async function readQueries(queries, context, legacy) {
     const defaultId = followsDevice && pronoun && (!query.device_scope || query.device_scope.scope === 'bound')
       ? context.queryFocus ?? session.deviceId : session.deviceId;
     const named = explicit.length === 1 ? { scope: 'one', device_ids: [explicit[0].id] } : undefined;
-    const selection = resolveDeviceScope(catalog, requestedDevice(query.device_scope) ?? legacy?.pointDevice ?? named, defaultId, query.subject === 'point');
+    const selection = ['assistant', 'capability'].includes(query.subject) ? { devices: [] }
+      : resolveDeviceScope(catalog, requestedDevice(query.device_scope) ?? legacy?.pointDevice ?? named, defaultId, query.subject === 'point');
     const devices = legacy?.sessionDevices && query.subject === 'task' ? catalog.devices : selection.devices ?? [];
     if (!selection.error && followsDevice && devices.length === 1 && explicit.some(device => device.id === devices[0].id)) context.setQueryFocus?.(devices[0].id);
     if (!selection.error && query.subject === 'task' && query.ref.kind === 'current') {
@@ -180,7 +177,9 @@ export async function readQueries(queries, context, legacy) {
       if (value.status && value.status !== 'ok') result.status = value.status;
       if (value.as_of) result.as_of = value.as_of;
       const label = query.subject === 'device' || query.subject === 'point' ? '' : reader.label;
-      result.values.push({ attribute, label, value: safe(value.value), ...(value.note && { note: safe(value.note) }) });
+      // The model reader validates provider identifiers separately from internal task/point identifiers.
+      const display = query.subject === 'assistant' && attribute === 'model' ? value.value : safe(value.value);
+      result.values.push({ attribute, label, value: display, ...(value.note && { note: safe(value.note) }) });
       if (value.extra?.images) extras.images = [...(extras.images ?? []), ...value.extra.images.map(image =>
         ({ ...image, label: safe(image.label ?? '巡检图片') }))];
       if (value.extra?.locationResults) extras.locationResults = value.extra.locationResults;

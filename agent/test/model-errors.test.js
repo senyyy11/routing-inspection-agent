@@ -20,7 +20,7 @@ test('model HTTP success with invalid intent gets a different error', async t =>
     choices: [{ message: { content: '{"intent":"invented"}' } }]
   }));
   const result = await agent()(input);
-  assert.match(result.text, /意图字段不符合/);
+  assert.match(result.text, /你是想查询信息，还是下发任务/);
 });
 
 test('network and output-format errors are distinguished', async t => {
@@ -30,7 +30,7 @@ test('network and output-format errors are distinguished', async t => {
   globalThis.fetch.mock.mockImplementation(async () => Response.json({
     choices: [{ message: { content: 'here is a non-JSON reply' } }]
   }));
-  assert.match((await run(input)).text, /有效的 JSON/);
+  assert.match((await run(input)).text, /你是想查询信息，还是下发任务/);
 });
 
 test('valid model output still goes through the workflow', async t => {
@@ -52,7 +52,7 @@ test('device scope rejects free text and keeps a pending card', async t => {
   const pending = { id: 'pending' };
   const session = { ...input.session, pending };
   const result = await agent()({ ...input, session });
-  assert.match(result.text, /请说明.*设备/);
+  assert.match(result.text, /你是想查询信息，还是下发任务/);
   assert.equal(session.pending, pending);
 });
 
@@ -64,7 +64,7 @@ test('invalid model route preserves the effective draft and pending card', async
   const pending = { id: 'pending' };
   const session = { ...input.session, draft, pending };
   const result = await agent()({ ...input, session });
-  assert.match(result.text, /本次修改未生效/);
+  assert.match(result.text, /你想做什么/);
   assert.equal(session.draft, draft);
   assert.equal(session.pending, pending);
 });
@@ -72,7 +72,7 @@ test('invalid model route preserves the effective draft and pending card', async
 test('a greeting uses the model reply without accessing any device tool', async t => {
   t.mock.method(globalThis, 'fetch', async () => Response.json({
     model: 'test/resolved-model',
-    choices: [{ message: { content: '{"intent":"unknown","reply":"你好，我可以帮你安排巡检。"}' } }]
+    choices: [{ message: { content: '{"intent":"chat","reply":"你好，我可以帮你安排巡检。"}' } }]
   }));
   const result = await agent()({ ...input, text: '你好' });
   assert.equal(result.text, '你好，我可以帮你安排巡检。');
@@ -87,4 +87,43 @@ test('model identity is taken from the API response and configured model', async
   const result = await agent()({ ...input, text: '你是什么模型' });
   assert.match(result.text, /test\/resolved-model/);
   assert.doesNotMatch(result.text, /untrusted/);
+});
+
+test('assistant and capability queries read provider metadata and skill registry in query order', async t => {
+  const modelQuery = { subject: 'assistant', attributes: ['model'] };
+  const capability = { subject: 'capability', attributes: ['skills'] };
+  for (const [text, queries, model] of [
+    ['你是什么模型', [modelQuery], 'provider/model-89abcdef'],
+    ['你是什么模型，你可以做什么', [modelQuery, capability], 'provider/model-89abcdef'],
+    ['你可以做什么，你是什么模型', [capability, modelQuery], 'provider/model-89abcdef'],
+    ['What model are you and what can you do?', [modelQuery, capability]],
+    ['你是哪家的模型', [modelQuery], 'https://endpoint.invalid/private']
+  ]) {
+    const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({
+      model, choices: [{ message: { content: JSON.stringify({ intent: 'query', queries }) } }]
+    }));
+    const trace = [];
+    try {
+      const result = await agent()({ ...input, text, trace: (event, detail) => trace.push({ event, detail }),
+        tools: { deviceStatus: () => assert.fail('assistant information must never read a device') } });
+      const expected = model === 'provider/model-89abcdef'
+        ? '当前使用的模型：provider/model-89abcdef。' : '当前使用的模型：test/model（以配置为准，服务商未返回具体版本）。';
+      assert.deepEqual(result.text.split('\n'), queries.map(query => query.subject === 'assistant' ? expected : '我可以：巡检。'));
+      assert.equal(trace.find(item => item.event === 'model_metadata').detail.modelId, model === 'provider/model-89abcdef' ? model : null);
+      assert.equal(result.readonly, true);
+    } finally {
+      fetch.mock.restore();
+    }
+  }
+});
+
+test('model claims in chat are logged without changing the intent', async t => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    model: 'provider/model', choices: [{ message: { content: '{"intent":"chat","reply":"无法确认具体的底层模型版本。"}' } }]
+  }));
+  const events = [];
+  const result = await agent()({ ...input, text: '你是什么模型', trace: event => events.push(event) });
+  assert.equal(result.text, '无法确认具体的底层模型版本。');
+  assert.equal(result.kind, 'chat');
+  assert.ok(events.includes('chat_self_description'));
 });

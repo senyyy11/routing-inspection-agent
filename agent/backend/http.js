@@ -41,7 +41,7 @@ export function createHttpServer(conversations, isReady, schedules) {
   const server = createServer({
     headersTimeout: 10000, requestTimeout: 15000, connectionsCheckingInterval: 1000
   }, async (req, res) => {
-    res.setTimeout(45000, () => res.destroy());
+    res.setTimeout(conversations.responseTimeoutMs ?? 65000, () => res.destroy());
     const streaming = req.headers.accept?.split(',').some(value => /^text\/event-stream(?:\s*;|\s*$)/i.test(value.trim())
       && !/;\s*q\s*=\s*0(?:\.0*)?(?:\s*;|\s*$)/i.test(value));
     const events = conversationEvents(res, streaming);
@@ -113,6 +113,10 @@ export function createHttpServer(conversations, isReady, schedules) {
         await conversations.archive(archiveId);
         res.writeHead(204);
         return res.end();
+      }
+      const cancelId = pathname.match(/^\/api\/chats\/([a-f\d-]+)\/request\/cancel$/)?.[1];
+      if (cancelId && req.method === 'POST') {
+        return json(200, await conversations.cancelRequest(cancelId, (await readBody(req)).client_request_id));
       }
       const taskChatId = pathname.match(/^\/api\/chats\/([a-f\d-]+)\/task\/events$/)?.[1];
       if (taskChatId && req.method === 'GET') {

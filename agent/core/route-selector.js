@@ -22,6 +22,23 @@ const notice = (code, text) => ({ code, text: pointLabel(text) });
 const problem = (code, text, extra) => ({ ...notice(code, text), ...extra });
 const includes = (list, value) => !list?.length || list.includes(value);
 
+export function checkDeclaredRoute(explicit, excluded, selected) {
+  if (explicit.some(id => excluded.has(id))) return 'ROUTE_SELF_CONTRADICTION';
+  if (selected && explicit.some(id => !selected.has(id))) return 'ROUTE_INCONSISTENT';
+  return null;
+}
+
+export function routeForExecution(draft, catalog) {
+  if (draft.routeState?.origin !== 'edited') return { route: draft.route, bindings: draft.routeBindings };
+  const saved = new Map(Object.values(draft.routeBindings ?? {}).filter(binding => binding.id).map(binding => [binding.id, binding]));
+  const points = new Map(catalog.points.map(point => [idOf(point), point]));
+  const fixed = draft.routeState.materialized_points;
+  return {
+    route: { selectors: [{ mode: 'explicit', order: 'as_given', points: fixed.map(id => points.get(id)?.name ?? saved.get(id)?.name ?? id) }] },
+    bindings: Object.fromEntries(fixed.map((id, index) => [`0:${index}`, { ...saved.get(id), id }]))
+  };
+}
+
 // Legacy drafts and schedule versions are read without changing their stored history.
 export function migrateRoute(draft) {
   if (draft.route?.selectors) return draft;
@@ -129,6 +146,9 @@ export function expandRoute(route, catalog, deviceId, { scopeArea, bindings = {}
     excluded.add(entry.id);
   }
   const locations = [], seen = new Set(), points = [], pointStates = [];
+  const explicit = entries.filter(entry => entry.key).map(entry => entry.id);
+  if (checkDeclaredRoute(explicit, excluded)) return { error: problem('ROUTE_SELF_CONTRADICTION',
+    '同一站点被同时指定和排除。排除只用于明确不要去的站点，重复站点会自动去重。') };
   for (const entry of entries) {
     if (seen.has(entry.id) || excluded.has(entry.id)) continue;
     seen.add(entry.id);
@@ -155,6 +175,7 @@ export function expandRoute(route, catalog, deviceId, { scopeArea, bindings = {}
         .map(p => ({ ...p, name: pointLabel(p.name), region: pointLabel(p.region) })) : [] });
   }
   if (!points.length) return { error: problem('EMPTY_SELECTION', `「${groups.map(group => group.summary).join('、')}」目前没有可用点位。`), notices };
+  if (!dynamic && checkDeclaredRoute(explicit, excluded, seen)) return { error: problem('ROUTE_INCONSISTENT', '路线中缺少明确指定的站点。') };
   if (scopeArea && locations.some(point => point.region !== scopeArea)) notices.push(notice('SCOPE_MISMATCH',
     `当前限定区域为${scopeArea}，本路线包含其他区域的点位。`));
   return { points, pointStates, locations, groups, notices, bindings: bound };

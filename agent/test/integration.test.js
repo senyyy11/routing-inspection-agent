@@ -8,11 +8,14 @@ import { startDemo } from '../demo.js';
 import { parseEvents } from '../ui/stream.js';
 import { openStore } from '../backend/store.js';
 import { openDevice, requestTopic } from '../backend/device.js';
+import { openScheduleStore } from '../backend/schedule-store.js';
+import { scheduleWorker } from '../backend/schedule-worker.js';
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL;
 test('HTTP, PostgreSQL and MQTT simulated devices work together', { skip: !DATABASE_URL }, async t => {
   const config = { DATABASE_URL, PORT: '0', MODEL_BASE_URL: 'http://model.invalid/v1', MODEL_NAME: 'test-model' };
   const realFetch = globalThis.fetch;
+  let activeScheduleId;
   const explicit = (...points) => ({ selectors: [{ mode: 'explicit', order: 'as_given', points }] });
   const defaultRoute = { selectors: [{ mode: 'default_route' }] };
   const intents = {
@@ -20,15 +23,22 @@ test('HTTP, PostgreSQL and MQTT simulated devices work together', { skip: !DATAB
     '现在连接的设备都有什么，当前这些设备的状态怎么样': { intent: 'device_status', device: { scope: 'all', device_ids: [] } },
     '查两台狗电量': { intent: 'device_battery', device: { scope: 'many', device_ids: ['一号狗', 'dog-002'] } },
     '查所有设备告警': { intent: 'device_alarms', device: { scope: 'all', device_ids: [] } },
-    '二号狗现在巡检': { intent: 'create', route: defaultRoute, timing: 'immediate', device: { scope: 'one', device_ids: ['二号狗'] } },
+    '二号狗现在巡检': { intent: 'create', mode: 'update', route: defaultRoute, timing: 'immediate', device: { scope: 'one', device_ids: ['二号狗'] } },
     '取消所有设备的任务': { intent: 'cancel', target: 'current', device: { scope: 'all', device_ids: [] } },
-    '去咖啡店查开关窗': { intent: 'create', route: explicit('咖啡店'), detection: 'window' },
+    '去咖啡店查开关窗': { intent: 'create', mode: 'update', route: explicit('咖啡店'), detection: 'window' },
     '查找咖啡厅': { intent: 'resolve_location', queries: ['咖啡厅'] },
-    '现在巡检咖啡厅': { intent: 'create', route: explicit('咖啡厅'), timing: 'immediate' },
-    '立即巡检东门、连廊、咖啡厅': { intent: 'create', timing: 'immediate', route: explicit('东门', '连廊', '咖啡厅') },
-    '执行南区所有点位的巡检': { intent: 'create', timing: 'immediate', route: { selectors: [{ mode: 'all', filters: { area: ['南区'] } }] } },
-    '立即执行': { intent: 'create', timing: 'immediate' },
-    '再巡检一次': { intent: 'create', route: defaultRoute, timing: 'immediate' },
+    '现在巡检咖啡厅': { intent: 'create', mode: 'update', route: explicit('咖啡厅'), timing: 'immediate' },
+    '立即巡检东门、连廊、咖啡厅': { intent: 'create', mode: 'update', timing: 'immediate', route: explicit('东门', '连廊', '咖啡厅') },
+    '执行南区所有点位的巡检': { intent: 'create', mode: 'update', timing: 'immediate', route: { selectors: [{ mode: 'all', filters: { area: ['南区'] } }] } },
+    '让一号狗巡检东区和南区全部点位': { intent: 'submit_task', mode: 'new', target_device: { name: '一号狗' },
+      route: { selectors: [{ mode: 'all', filters: { area: ['东区', '南区'] } }] } },
+    '先去东门，再去连廊，然后去咖啡厅，后面的路线顺序不变': { intent: 'submit_task', mode: 'update',
+      route_edit: [{ op: 'move', points: ['东门', '连廊', '咖啡厅'], where: 'front' }] },
+    '你是什么模型，你可以做什么': { intent: 'query', queries: [
+      { subject: 'assistant', attributes: ['model'] }, { subject: 'capability', attributes: ['skills'] }
+    ] },
+    '立即执行': { intent: 'create', mode: 'update', timing: 'immediate' },
+    '再巡检一次': { intent: 'create', mode: 'update', route: defaultRoute, timing: 'immediate' },
     '默认路线的任务优先级是什么': { intent: 'query', queries: [{ subject: 'route_config', attributes: ['default_priority'] }] },
     '任务中有没有默认路线': { intent: 'query', queries: [{ subject: 'task', ref: { kind: 'current' }, attributes: ['route'] },
       { subject: 'route_config', attributes: ['points'] }] },
@@ -41,7 +51,7 @@ test('HTTP, PostgreSQL and MQTT simulated devices work together', { skip: !DATAB
     '查上一个任务的状态': { intent: 'query', queries: [{ subject: 'task', ref: { kind: 'last' }, attributes: ['status'] }] },
     '查告警记录': { intent: 'query', queries: [{ subject: 'task', ref: { kind: 'last' }, attributes: ['alarms'] }] },
     '给我看最新一张图片': { intent: 'query', queries: [{ subject: 'task', ref: { kind: 'last' }, attributes: ['images'] }] },
-    '从2099年1月1日起每天8点去东门': { intent: 'create_schedule', route: explicit('东门'),
+    '从2099年1月1日起每天8点去东门': { intent: 'create_schedule', mode: 'new', route: explicit('东门'),
       recurrence: { cron: '0 8 * * *', timeZone: 'Asia/Shanghai', startsOn: '2099-01-01', endsOn: null } },
     '给我看三张图片': { intent: 'images', limit: 3 }
   };
@@ -58,12 +68,20 @@ test('HTTP, PostgreSQL and MQTT simulated devices work together', { skip: !DATAB
         [['dog-001', 'idle'], ['dog-002', 'busy']]);
       assert.ok(context.devices.every(device => Number.isFinite(Date.parse(device.lastStatus.checkedAt))));
     }
-    let intent = intents[text] ?? { intent: 'unknown', reply: '可以查询或安排巡检。' };
+    let intent = intents[text] ?? { intent: 'chat', reply: '可以查询或安排巡检。' };
+    if (text === '在这个定时规则的东门后面加连廊') {
+      intent = { intent: 'update_schedule', mode: 'update', scheduleId: activeScheduleId,
+        route_edit: [{ op: 'insert', points: ['连廊'], where: { after: '东门' } }] };
+    }
+    if (text === '把这条定时规则改回按南区全部点位') {
+      intent = { intent: 'update_schedule', mode: 'update', scheduleId: activeScheduleId,
+        route: { selectors: [{ mode: 'all', filters: { area: ['南区'] } }] } };
+    }
     if (text === '按之前的点位立即执行') {
       const evidence = messages.find(message => message.content.startsWith('{"recalledMessages":'));
       if (evidence) {
         assert.equal(JSON.parse(evidence.content).recalledMessages[0].text, '去咖啡店查开关窗');
-        intent = { intent: 'create', timing: 'immediate' };
+        intent = { intent: 'create', mode: 'update', timing: 'immediate' };
       } else {
         intent = { intent: 'recall', sourceField: 'route' };
       }
@@ -92,7 +110,7 @@ test('HTTP, PostgreSQL and MQTT simulated devices work together', { skip: !DATAB
     const second = await api(base, { deviceId: 'dog-002' });
     const chat = (session, text) => api(base + '/' + session.id, { text });
     const action = (session, input) => api(base + '/' + session.id, { action: input });
-    const confirm = (session, choice = 'submit') => ({ type: 'confirm', id: session.pending.id, choice });
+    const confirm = (session, choice = 'submit') => ({ type: 'confirm', id: session.pending.id, choice, draft_id: session.pending.draftId ?? null, draft_version: session.pending.draftVersion ?? 0 });
     const scheduleDraft = await chat(first, '从2099年1月1日起每天8点去东门');
     assert.equal(scheduleDraft.reply.card.kind, 'schedule');
     assert.match(scheduleDraft.reply.card.details.recurrence, /每天 08:00/);
@@ -103,6 +121,21 @@ test('HTTP, PostgreSQL and MQTT simulated devices work together', { skip: !DATAB
     const afterSchedules = (await api('/api/schedules')).schedules.filter(item => item.device_id === 'dog-001');
     assert.equal(afterSchedules.length, beforeScheduleCount + 1);
     assert.equal(afterSchedules[0].version, 1);
+    activeScheduleId = afterSchedules[0].id;
+    const fixedRule = await chat(first, '在这个定时规则的东门后面加连廊');
+    assert.equal(fixedRule.reply.card.details.fixedRoute, true);
+    assert.deepEqual(fixedRule.reply.card.details.routeDiff.added, ['连廊']);
+    assert.match((await action(first, confirm(fixedRule.session, 'activate_schedule'))).reply.text, /已确认定时规则/);
+    const scheduler = await openScheduleStore(DATABASE_URL);
+    try {
+      await scheduleWorker(scheduler, { call: () => assert.fail('the test rule is scheduled for 2099') }).tick();
+    } finally {
+      await scheduler.close();
+    }
+    const dynamicRule = await chat(first, '把这条定时规则改回按南区全部点位');
+    assert.equal(dynamicRule.reply.card.details.dynamicRoute, true);
+    assert.deepEqual(dynamicRule.reply.card.details.points, ['南门', '停车区']);
+    assert.match((await action(first, confirm(dynamicRule.session, 'activate_schedule'))).reply.text, /已确认定时规则/);
     assert.match((await action(first, { type: 'device_status' })).reply.text, /空闲/);
     assert.match((await action(second, { type: 'device_status' })).reply.text, /任务中/);
     const external = await chat(second, '当前任务的优先级是什么');
@@ -141,7 +174,7 @@ test('HTTP, PostgreSQL and MQTT simulated devices work together', { skip: !DATAB
     const crossCancel = await action(cross, { type: 'cancel_request', taskId: crossList.id });
     assert.equal(crossCancel.reply.card.deviceId, 'dog-002');
     assert.equal((await action(cross, confirm(crossCancel.session, 'cancel'))).session.tasks[0].status, 'canceled');
-    const preview = await action(second, { type: 'default_route' });
+    const preview = await action(second, { type: 'default_route', draft_id: null, target_device: 'dog-002' });
     assert.match(preview.reply.card.hint, /优先级/);
     const deviceCurrent = (await chat(second, '当前执行的任务是什么')).reply.text;
     assert.match(deviceCurrent, /模拟预置任务/);
@@ -151,16 +184,20 @@ test('HTTP, PostgreSQL and MQTT simulated devices work together', { skip: !DATAB
     assert.match((await action(second, confirm(cancellation.session, 'cancel'))).reply.text, /已取消/);
 
     assert.match((await action(first, { type: 'select_area', area: '东区' })).reply.text, /点位/);
-    assert.match((await chat(first, '去咖啡店查开关窗')).reply.text, /开始时间/);
+    const coffeeDraft = await chat(first, '去咖啡店查开关窗');
+    assert.match(coffeeDraft.reply.text, /核对巡检任务/);
     for (let turn = 0; turn < 8; turn++) await chat(first, '请说明可用操作');
     const turnId = 'integration-dispatch-turn';
     const drafted = await chat(first, '按之前的点位立即执行');
     assert.equal(drafted.session.taskId, undefined);
-    assert.equal(drafted.reply.card.expiresAt - drafted.reply.card.createdAt, 60_000);
-    assert.ok(drafted.reply.card.expiresAt > Date.now());
+    assert.equal(drafted.reply.card, undefined);
+    assert.match(drafted.reply.text, /没有变化/);
+    assert.equal(drafted.session.pending.id, coffeeDraft.reply.card.id);
+    assert.equal(drafted.session.pending.expiresAt - drafted.session.pending.createdAt, 60_000);
+    assert.ok(drafted.session.pending.expiresAt > Date.now());
     const draftRead = await chat(first, '查这个待确认任务的优先级');
     assert.match(draftRead.reply.text, /普通（默认）/);
-    assert.equal(draftRead.session.pending.id, drafted.reply.card.id);
+    assert.equal(draftRead.session.pending.id, drafted.session.pending.id);
     assert.deepEqual(draftRead.session.draft, drafted.session.draft);
     const dispatch = { action: confirm(drafted.session), turnId };
     const dispatchResponse = await fetch(`http://127.0.0.1:${app.server.address().port}${base}/${first.id}`, {
@@ -341,7 +378,8 @@ test('HTTP, PostgreSQL and MQTT simulated devices work together', { skip: !DATAB
     const outOfScope = await api(base + '/' + routeChat.id, { text: '现在巡检咖啡厅', ui_scope_area: '西区' });
     assert.equal(outOfScope.reply.errorCode, 'POINT_OUT_OF_SCOPE');
     assert.deepEqual(outOfScope.reply.scopeOptions, ['东区']);
-    assert.deepEqual(outOfScope.session.draft, {});
+    assert.equal(outOfScope.session.draft.route, undefined);
+    assert.equal(outOfScope.session.taskDraft.slots.target_device.value.id, 'dog-001');
     const lookup = await chat(routeChat, '查找咖啡厅');
     assert.equal(lookup.reply.locationResults[0].candidates[0].point_id, 'p1');
     const route = await chat(routeChat, '立即巡检东门、连廊、咖啡厅');
@@ -391,6 +429,22 @@ test('HTTP, PostgreSQL and MQTT simulated devices work together', { skip: !DATAB
       await southDb.query("UPDATE inspection_points SET status='enabled' WHERE point_id='p7'");
       await southDb.end();
     }
+    const editChat = await api(base, { deviceId: 'dog-002' });
+    const originalEdit = await chat(editChat, '让一号狗巡检东区和南区全部点位');
+    const info = await chat(editChat, '你是什么模型，你可以做什么');
+    assert.match(info.reply.text, /当前使用的模型：test-model（以配置为准，服务商未返回具体版本）[\s\S]*我可以：巡检/);
+    assert.equal(info.session.pending.id, originalEdit.reply.card.id);
+    const edited = await chat(editChat, '先去东门，再去连廊，然后去咖啡厅，后面的路线顺序不变');
+    const reloaded = await api(base + '/' + editChat.id);
+    const order = ['p2', 'p5', 'p1', 'p6', 'p7'];
+    assert.deepEqual(reloaded.session.taskDraft.slots.route.value.materialized_points, order);
+    assert.equal(edited.reply.card.details.routeDiff.warn, false);
+    assert.deepEqual(edited.session.tasks, []);
+    const sent = await action(editChat, confirm(edited.session));
+    assert.equal(sent.reply.dispatch.deviceId, 'dog-001');
+    const record = (await api('/api/tasks?deviceId=dog-001')).tasks.find(task => task.chatId === editChat.id);
+    assert.equal(record.chatDeviceId, 'dog-002');
+    assert.deepEqual(record.command.points.map(point => point.pointId), order);
   } finally {
     await app.close();
   }

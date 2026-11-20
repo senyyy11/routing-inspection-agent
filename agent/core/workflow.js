@@ -1,5 +1,7 @@
+import { ensureTaskDraft, draftPrompt, changePrompt, mergeTaskDraft, refreshTaskDraft, invalidateDraftCard } from './task-draft.js';
 import { resolveDeviceScope } from './device-scope.js';
-import { expandRoute, migrateRoute, pointLabel } from './route-selector.js';
+import { expandRoute, migrateRoute, pointLabel, routeForExecution } from './route-selector.js';
+import { editRoute, routeDifference } from './route-editor.js';
 import { prioritySnapshot } from './inspection-skill.js';
 import { terminalTask } from './task-state.js';
 import { adaptDeviceSnapshot, triValue } from './device-snapshot.js';
@@ -22,7 +24,8 @@ export function prepareInspection(input, catalog, deviceId, resolve, { dynamic =
   if (draft.recurrence) return say('当前只能下发单次预约。请指定哪一天执行，或保留草稿等待重复计划功能。');
   if (!draft.route) return clarify(draft.invalidRoute ? '旧草稿的路线已失效，请重新说明要巡检的点位。' : '请选择默认路线，或指定巡检范围和点位。');
   const scopeArea = dynamic ? undefined : draft.routeScopeArea;
-  const expanded = expandRoute(draft.route, catalog, deviceId, { scopeArea, bindings: draft.routeBindings, resolve, dynamic, warn });
+  const { route, bindings } = routeForExecution(draft, catalog);
+  const expanded = expandRoute(route, catalog, deviceId, { scopeArea, bindings, resolve, dynamic, warn });
   const resolvedDraft = { ...draft, routeBindings: expanded.bindings };
   if (expanded.error) return { ...clarify(expanded.error.text), routeError: expanded.error,
     notices: expanded.notices, candidateDraft: resolvedDraft };
@@ -49,10 +52,68 @@ export function prepareInspection(input, catalog, deviceId, resolve, { dynamic =
   }
   const priority = prioritySnapshot(draft, catalog.skills?.inspection);
   return { command: { points, startAt: start.toISOString(), count: draft.count ?? 1, priority: priority.priority },
-    draft: { ...resolvedDraft, ...priority }, locations, groups, notices, pointStates };
+    draft: { ...resolvedDraft, ...priority }, locations, groups, notices, pointStates,
+    routeDiff: routeDifference(draft.routeState?.previous_points, points.map(point => point.pointId),
+      catalog, draft.routeState?.last_edits) };
+}
+
+export function planRouteEdit(draft, input, catalog, deviceId, { uiScopeArea, trace } = {}) {
+  const declared = draft?.routeState?.declared ?? draft?.route;
+  if (!declared) return { error: { code: 'MISSING_ROUTE', text: '还没有路线可以修改。请选择默认路线，或指定巡检范围和点位。' } };
+  const state = draft.routeState;
+  const before = state?.materialized_points ?? expandRoute(declared, catalog, deviceId,
+    { bindings: draft.routeBindings, scopeArea: draft.routeScopeArea, warn: false }).points?.map(point => point.pointId);
+  if (!before?.length) return { error: { code: 'MISSING_ROUTE', text: '还没有可编辑的路线，请重新核对巡检点位。' } };
+  const edited = editRoute(before, input.route_edit, catalog,
+    { area: uiScopeArea, selections: input.routeSelections, decisions: input.routeEditDecisions, trace });
+  if (edited.error) return edited;
+  if (edited.unchanged) {
+    const [operation] = input.route_edit;
+    const last = input.route_edit.length === 1 && operation.op === 'move' && operation.where === 'end' && operation.points.length === 1;
+    return { unchanged: true, text: last ? `${pointLabel(operation.points[0])}已经是最后一站，路线没有变化。` : '路线没有变化。' };
+  }
+  return { route: declared, routeBindings: draft.routeBindings,
+    routeState: { declared, materialized_points: edited.points, origin: 'edited', version: (state?.version ?? 1) + 1,
+      previous_points: before, last_edits: edited.operations } };
+}
+
+export function routeEditError(session, input, error, uiScopeArea) {
+  const { index, candidates, key, canMove, missing } = error;
+  const edit = input.route_edit[index];
+  const choices = candidates?.map(point => ({ label: point.name, value: point.point_id })) ?? [];
+  let text = error.text;
+  if (canMove) choices.push({ label: '移到该位置', value: 'move' });
+  if (missing && ['move', 'remove'].includes(edit?.op)) {
+    text += `要把「${pointLabel(missing)}」加入路线吗？`;
+    choices.push({ label: '加入到该位置', value: 'insert' });
+  }
+  if (!choices.length) return { text, errorCode: error.code, readonly: true };
+  choices.push({ label: canMove ? '保持不变' : '取消', value: 'dismiss' });
+  const pending = { id: crypto.randomUUID(), draftId: session.taskDraft?.draft_id ?? null, draftVersion: session.draftVersion ?? 0,
+    input, index, key, missing, uiScopeArea, values: choices.map(choice => choice.value) };
+  session.pendingRouteEdit = pending;
+  return { text, errorCode: error.code, routeClarification: error.clarification,
+    slotOptions: choices.map(({ label, value }) => ({ label,
+      action: { type: 'route_edit_choice', draft_id: pending.draftId, pending_edit_id: pending.id, value } })) };
 }
 
 export async function handle(session, input, tools, catalog, messageId, uiScopeArea) {
+  if (input.intent === 'cancel_change') {
+    if (!session.taskDraft || input.draft_id !== session.taskDraft.draft_id) return { text: '这个选项已过期。', readonly: true };
+    delete session.taskDraft.pending_change;
+    return { text: '已取消本次修改。原任务草稿已保留。' };
+  }
+  if (input.intent === 'draft_slot') {
+    const draft = session.taskDraft;
+    if (!draft || input.draft_id !== draft.draft_id || input.target_device !== (draft.slots.target_device.value?.id ?? null)) {
+      return say('这个选项已过期，请使用当前草稿的选项。');
+    }
+    if (input.value?.editor) {
+      const prompts = { area: '请告诉我要巡检哪个区域。', points: '请按顺序告诉我要巡检的点位。', time: '请告诉我具体执行时间。' };
+      return { text: prompts[input.value.editor] ?? '请补充任务信息。', readonly: true };
+    }
+    input = { intent: 'create', mode: 'update', [input.slot]: input.value };
+  }
   if (input.intent === 'choose_location') return chooseLocation(session, input, tools, catalog);
   if (input.intent === 'replace_location') return replaceLocation(session, input, tools, catalog);
   if (input.intent === 'hold') {
@@ -93,36 +154,90 @@ export async function handle(session, input, tools, catalog, messageId, uiScopeA
       proposal: { kind: 'cancel', deviceId, taskId: task.taskId, localTaskId: task.id, current: Boolean(external),
         details: { device: name, points: task.summary?.points } } };
   }
-  if (!['create', 'review'].includes(input.intent)) return say('可以说明巡检点位、路线和执行时间，或查询当前任务。');
+  if (!['create', 'submit_task', 'review'].includes(input.intent)) return say('可以说明巡检点位、路线和执行时间，或查询当前任务。');
   if (session.phase === 'dispatch_unknown') return say('上一条下发未取得明确回执，请先核实设备记录。');
 
-  const selection = resolveDeviceScope(catalog, input.device, session.draftDeviceId ?? session.deviceId, true);
-  if (selection.error) return clarify(selection.error);
-  const [targetDevice] = selection.devices;
-  if (input.intent === 'review') return reviewInspection(session, migrateRoute(session.draft), targetDevice, tools, catalog, { uiScopeArea });
-  const { intent, device, ...fields } = input;
-  if (!Object.keys(fields).length && !device) return clarify('请说明本轮要新增或修改的巡检参数。');
-  const current = migrateRoute(session.draft);
-  const routeUpdate = Object.hasOwn(fields, 'route') || Object.hasOwn(fields, 'points');
-  const changes = routeUpdate ? migrateRoute(fields) : fields;
-  const next = { ...current, ...changes };
-  if (Object.hasOwn(fields, 'priority')) next.priority_source = 'user';
-  if (routeUpdate) {
-    next.route = changes.route;
-    next.routeBindings = changes.routeBindings;
-    next.routeScopeArea = uiScopeArea ?? changes.routeScopeArea;
-    next.invalidRoute = changes.invalidRoute;
+  if (input.intent === 'review') {
+    const active = ensureTaskDraft(session, catalog);
+    if (active?.missing.length) return draftPrompt(session, catalog);
+    const selection = resolveDeviceScope(catalog, input.device, session.draftDeviceId ?? session.deviceId, true);
+    if (selection.error) return clarify(selection.error);
+    return reviewInspection(session, migrateRoute(session.draft), selection.devices[0], tools, catalog, { uiScopeArea });
   }
-  if (fields.timing === 'immediate') delete next.startAt;
-  return reviewInspection(session, next, targetDevice, tools, catalog, { change: true, fields, messageId, uiScopeArea });
+  const validateRoute = (candidate, deviceId) => prepareInspection(candidate, catalog, deviceId, tools.resolve_location);
+  let routeUpdate;
+  let target = session;
+  if (input.route_edit) {
+    target = structuredClone(session);
+    ensureTaskDraft(target, catalog);
+    const routeState = target.taskDraft?.slots.route.value;
+    routeUpdate = planRouteEdit({ ...target.draft, routeState }, input, catalog, target.draftDeviceId ?? target.deviceId,
+      { uiScopeArea, trace: tools.trace });
+    if (routeUpdate.error) {
+      if (routeUpdate.error.code === 'MISSING_ROUTE' && target.taskDraft?.missing.includes('route')) {
+        return { ...draftPrompt(target, catalog), text: routeUpdate.error.text, readonly: true };
+      }
+      return routeEditError(session, input, routeUpdate.error, uiScopeArea);
+    }
+    if (routeUpdate.unchanged) {
+      const clearChange = session.taskDraft?.pending_change?.slot === 'route';
+      if (clearChange) delete session.taskDraft.pending_change;
+      return { text: routeUpdate.text, readonly: !clearChange };
+    }
+  }
+  const merged = mergeTaskDraft(target, { ...input, ...routeUpdate }, catalog, { focus: tools.queryFocus, messageId, uiScopeArea,
+    validateRoute });
+  if (merged.reply) return merged.reply;
+  const { draft, errors, prefix, routeFailure, changed } = merged;
+  if (routeUpdate && errors.length) return { text: errors[0].text, errorCode: errors[0].code, readonly: true };
+  if (errors.length) {
+    const error = errors[0];
+    const choice = routeFailure?.routeError?.choice;
+    let locationChoice;
+    if (choice?.candidates?.length) {
+      session.locationChoice = { ...choice, id: crypto.randomUUID(), deviceId: session.draftDeviceId,
+        draftVersion: session.draftVersion, candidateDraft: routeFailure.candidateDraft, uiScopeArea };
+      const { candidateDraft, ...visible } = session.locationChoice;
+      locationChoice = visible;
+    }
+    const prompt = draftPrompt(session, catalog);
+    return { ...prompt, text: prefix + errors.map(item => item.text).join(' ') + ' ' + prompt.text,
+      errorCode: error.code, scopeOptions: error.scopeOptions, ...(locationChoice && { locationChoice }) };
+  }
+  if (draft.missing.length) {
+    const prompt = draftPrompt(session, catalog);
+    return { ...prompt, text: prefix + prompt.text };
+  }
+  if (!changed) {
+    if (draft.pending_change) return changePrompt(target, catalog);
+    if (input.cancel_change) return { text: '已取消本次修改。原任务草稿已保留。' };
+    const fields = Object.keys(input).filter(key => !['intent', 'mode', 'cancel_change'].includes(key));
+    if (!fields.length) return { text: '想改哪一项？', fallbackReason: 'empty_update' };
+    const label = input.route || input.route_edit ? '路线' : '任务参数';
+    return { text: `当前${label}已经是这样，没有变化。` };
+  }
+  const device = catalog.devices.find(item => item.id === target.draftDeviceId);
+  const reply = reviewInspection(target, target.draft, device, tools, catalog, { uiScopeArea });
+  if (reply.proposal) draft.status = 'awaiting_confirmation';
+  if (routeUpdate) {
+    if (!reply.proposal) return { ...reply, readonly: true };
+    Object.assign(session, target);
+    const points = reply.proposal.details.locations.map(point => point.name);
+    return { ...reply, text: `已更新路线（共 ${points.length} 个点位）：${points.join(' → ')}。请核对巡检任务。` };
+  }
+  const pendingPrompt = draft.pending_change ? changePrompt(target, catalog) : null;
+  return { ...reply, ...(pendingPrompt?.slotOptions && { slotOptions: pendingPrompt.slotOptions }),
+    text: prefix + reply.text + (pendingPrompt ? ' ' + pendingPrompt.text : '') };
 }
 
 export function inspectionProposal(prepared, device, { draftVersion, groupId, uiScopeArea } = {}) {
-  const { command, locations, draft, groups, notices, pointStates } = prepared;
+  const { command, locations, draft, groups, notices, pointStates, routeDiff } = prepared;
+  const displayRoute = draft.routeState?.origin === 'edited'
+    ? { selectors: [{ mode: 'explicit', order: 'as_given', points: locations.map(point => point.name) }] } : draft.route;
   return { kind: 'submit', deviceId: device.id, draft, draftVersion, groupId, uiScopeArea,
-    details: { device: device.name, points: locations.map(({ name, skill }) => ({ name, skill })), locations, groups, notices,
+    details: { device: device.name, points: locations.map(({ name, skill }) => ({ name, skill })), locations, groups, notices, routeDiff,
       time: draft.timing === 'immediate' ? '立即执行' : draft.startAt,
-      count: command.count, prioritySnapshot: prioritySnapshot(draft), route: draft.route },
+      count: command.count, prioritySnapshot: prioritySnapshot(draft), route: displayRoute },
     commandKey: commandKey(command, draft.timing),
     routeSnapshot: { route: draft.route, resolved_points: command.points.map(p => p.pointId), groups,
       notices: notices.map(item => item.code), pointStates, expanded_at: new Date().toISOString() } };
@@ -146,6 +261,7 @@ function reviewInspection(session, next, targetDevice, tools, catalog, options =
   if (next.invalidRoute && !prepared.command) return { text: prepared.text, clarification: prepared.clarification };
   const updateDraft = (change || previous) && (!previous || previous.draftVersion === (session.draftVersion ?? 0));
   if (updateDraft) {
+    invalidateDraftCard(session);
     session.draft = prepared.draft ?? next;
     session.draftDeviceId = targetDevice.id;
     session.draftVersion = (session.draftVersion ?? 0) + 1;
@@ -154,10 +270,20 @@ function reviewInspection(session, next, targetDevice, tools, catalog, options =
       const source = Object.hasOwn(fields, field) || (field === 'route' && fields.points) ? messageId : sources[field];
       return source ? [[field, source]] : [];
     }));
+    if (session.taskDraft) {
+      const old = session.taskDraft.slots.route.value;
+      const points = prepared.command?.points.map(point => point.pointId) ?? [];
+      const routeState = { declared: session.draft.route, origin: 'declared', materialized_points: points,
+        version: (old?.version ?? 0) + 1, ...(old && { previous_points: old.materialized_points }) };
+      session.taskDraft.slots.route = { state: 'filled', value: routeState, source: 'user', filled_at: new Date().toISOString() };
+      session.taskDraft.version = session.draftVersion;
+      refreshTaskDraft(session, catalog);
+    }
   }
   session.locationChoice = null;
   if (!prepared.command) return { text: prepared.text, clarification: prepared.clarification };
   const draftVersion = previous && !updateDraft ? previous.draftVersion : session.draftVersion;
+  if (session.taskDraft) session.taskDraft.status = 'awaiting_confirmation';
   return { text: '请核对巡检任务。', proposal: inspectionProposal(prepared, targetDevice,
     { draftVersion, groupId: previous?.groupId ?? previous?.id, uiScopeArea }) };
 }
@@ -186,6 +312,10 @@ function replaceLocation(session, input, tools, catalog) {
   const location = pending.details.locations?.[input.index];
   const choice = location?.alternatives.find(item => item.point_id === input.pointId);
   if (!device || !choice || !location.key) return say('请选择卡片中提供的点位。');
+  if (pending.draft?.routeState?.origin === 'edited') {
+    return handle(session, { intent: 'create', mode: 'update',
+      route_edit: [{ op: 'replace', from: location.point_id, to: [choice.point_id] }] }, tools, catalog);
+  }
   return reviewInspection(session, withSelectedPoint(pending.draft, location.key, choice), device, tools, catalog,
     { previous: pending, uiScopeArea: pending.uiScopeArea });
 }

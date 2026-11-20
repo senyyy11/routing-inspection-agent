@@ -48,6 +48,7 @@ export function taskTools(session, request, store, deviceId = session.deviceId) 
         session.phase = 'draft';
         if ((session.draftVersion ?? 0) === draftVersion) {
           session.draft = {};
+          delete session.taskDraft;
           delete session.draftDeviceId;
           session.draftSources = {};
           session.draftVersion = draftVersion + 1;

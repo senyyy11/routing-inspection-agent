@@ -4,6 +4,7 @@ import { commandKey, inspectionProposal, prepareInspection } from '../core/workf
 import { taskLabels, terminalTask } from '../core/task-state.js';
 import { dispatchPolicy, readDeviceSnapshot } from './dispatch-policy.js';
 import { prioritySnapshot } from '../core/inspection-skill.js';
+import { routeDifference } from '../core/route-editor.js';
 
 const validity = 60_000;
 const stopTimeout = 8_000;
@@ -13,14 +14,44 @@ export const problem = (status, message) => Object.assign(new Error(message), { 
 const say = text => ({ text });
 export const routeHash = (key, states) => createHash('sha256').update(JSON.stringify([key, states])).digest('hex');
 
-export async function issueConfirmation(session, proposal, tools) {
+export async function issueConfirmation(session, proposal, tools, catalog) {
   const id = randomUUID();
   const pending = { ...proposal, id, state: 'proposed', deviceId: proposal.deviceId ?? session.deviceId,
     draftVersion: proposal.draftVersion ?? session.draftVersion ?? 0, groupId: proposal.groupId ?? id };
   if (proposal.kind === 'submit') {
+    pending.draftId = session.taskDraft?.draft_id;
     pending.draft = proposal.draft ?? structuredClone(session.draft);
+    const slot = session.taskDraft?.slots.route;
+    const route = slot?.value;
+    const points = proposal.routeSnapshot?.resolved_points;
+    if (route?.origin === 'declared' && points && JSON.stringify(points) !== JSON.stringify(route.materialized_points)) {
+      const previous_points = route.materialized_points;
+      const refreshed = { ...route, materialized_points: points, previous_points, version: route.version + 1 };
+      slot.value = refreshed;
+      session.draft = { ...session.draft, routeState: refreshed };
+      pending.draft = { ...pending.draft, routeState: refreshed };
+      session.taskDraft.version++;
+      pending.draftVersion = session.draftVersion = session.taskDraft.version;
+      session.pendingRouteEdit = null;
+      if (catalog) pending.details = { ...pending.details, routeDiff: routeDifference(previous_points, points, catalog) };
+    }
     pending.device_state_at_confirm = proposal.device_state_at_confirm ?? await readDeviceSnapshot(tools);
     Object.assign(pending, dispatchPolicy(pending.device_state_at_confirm, pending.draft.timing, prioritySnapshot(pending.draft).priority));
+    if (pending.deviceId !== session.deviceId) {
+      const conversationDevice = catalog?.devices.find(item => item.id === session.deviceId)?.name ?? session.deviceId;
+      pending.crossDeviceHint = `此任务将下发给${pending.details.device}（当前会话属于${conversationDevice}）`;
+      pending.options = (pending.options ?? []).map(option => ({ ...option,
+        label: option.choice === 'submit' ? `确认下发给${pending.details.device}`
+          : option.choice === 'interrupt' ? `确认打断并下发给${pending.details.device}` : option.label }));
+    }
+    if (session.taskDraft) session.taskDraft.status = 'awaiting_confirmation';
+  }
+  if (proposal.kind === 'schedule') {
+    pending.draftId = session.taskDraft?.draft_id;
+    if (pending.deviceId !== session.deviceId) {
+      const origin = catalog?.devices.find(item => item.id === session.deviceId)?.name ?? session.deviceId;
+      pending.crossDeviceHint = `此任务将下发给${pending.details.device}（当前会话属于${origin}）`;
+    }
   }
   if (pending.routeSnapshot) pending.routeSnapshot = { ...pending.routeSnapshot,
     route_snapshot_hash: routeHash(pending.commandKey, pending.routeSnapshot.pointStates) };
@@ -31,7 +62,12 @@ export async function issueConfirmation(session, proposal, tools) {
 
 export function checkConfirmation(session, action) {
   const pending = session.pending;
+  if (!Object.hasOwn(action, 'draft_id') || !Number.isSafeInteger(action.draft_version)
+    || action.draft_id !== (pending?.draftId ?? null) || action.draft_version !== pending?.draftVersion) {
+    throw problem(409, '任务内容已更新，请重新确认。');
+  }
   if (pending?.state !== 'proposed' || pending.id !== action.id || pending.expiresAt <= Date.now()
+    || (pending.draftId && (pending.draftId !== session.taskDraft?.draft_id || pending.draftVersion !== session.taskDraft.version))
     || !pending.deviceId || (pending.kind === 'submit' && !pending.draft && pending.draftVersion !== (session.draftVersion ?? 0))) {
     throw problem(409, '这次确认已失效，请核对当前任务后重新确认。');
   }
@@ -105,7 +141,9 @@ export async function executeConfirmation(session, action, tools, store, catalog
     throw problem(409, '这张卡片已失效，请重新核对。');
   }
   session.pending = null;
+  if (pending.kind === 'submit' && session.taskDraft) session.taskDraft.status = 'ready';
   session.operation = operation;
+  if (rejected && session.taskDraft) delete session.taskDraft.pending_change;
   if (rejected) return say(action.choice === 'edit' ? '请在聊天中告诉我需要修改哪些参数。' : '已撤回这次操作提议。');
   if (action.choice === 'cancel') {
     const reply = await cancelTask(pending, tools);
@@ -184,6 +222,8 @@ export async function executeConfirmation(session, action, tools, store, catalog
     return say(`${notice}未收到可确认的新任务编号或状态，请核实设备记录。`);
   }
   operation.state = 'dispatched';
+  session.taskDraft = null;
+  session.draftDeviceId = null;
   operation.taskId = result.taskId;
   operation.deviceStatus = result.status;
   const status = result.status === 'running' ? '已开始巡检' : taskLabels[result.status];

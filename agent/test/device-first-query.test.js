@@ -30,7 +30,7 @@ test('current priority comes from the device even when the platform has no task'
 test('query clarification does not display unverified model prose', async () => {
   const reply = await setup(external, { intent: 'clarify', question: '目前会话里没有任务记录。' }).answer('当前任务的优先级是什么');
   assert.doesNotMatch(reply.text, /没有任务记录/);
-  assert.equal(reply.readonly, true);
+  assert.ok(reply.fallback);
 });
 
 test('missing priority, disconnected device and idle are distinct', async () => {
