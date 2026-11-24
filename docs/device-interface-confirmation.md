@@ -1,5 +1,16 @@
 # 设备接口确认文档
 
+网关侧正式协议见[机器狗网关 MQTT 接口 v1](./机器狗网关-MQTT接口-v1.md)。下文保留模拟协议及设备能力的历史对照；正式网关的主题前缀为 `inspection/v1`。
+
+### 平台启动和数据隔离
+
+- 在 `agent` 目录运行 `.\local.ps1 start`，沿用本地开发库、进程内 Broker、模拟狗和演示点位。这个入口会自行选择回环 Broker。
+- 正式入口为 `npm.cmd start`。在 `agent/.env` 配置 `DATABASE_URL` 指向单独的 PostgreSQL 数据库（例如新建的 `tjgd_agent_live`）；可以沿用同一个 PostgreSQL 实例。已使用过的演示库继续用于原入口。首次打开空正式库时会创建表，现场点位和默认路线初始为空。旧版已有业务表但没有环境标记的库留给原使用流程，正式环境使用新库。
+- 将 `MQTT_URL` 设为 `mqtts://agent-local:URL编码后的密码@47.93.132.27:8883`，同时设置 `MQTT_CA_FILE=../deploy/mqtt-broker/tjgd-mqtt-ca.crt`；使用既有 SSH 隧道时可改为 `mqtt://agent-local:URL编码后的密码@127.0.0.1:11883`。公网和隧道都使用 MQTT 5.0 与正式 Topic。
+- 当前工作站使用 `MQTT_URL=mqtts://agent-local@47.93.132.27:8883`。在 Windows PowerShell 中进入 `agent` 目录，通过 `$env:MQTT_PASSWORD = (Get-Credential -UserName 'agent-local' -Message 'MQTT password').GetNetworkCredential().Password` 输入密码，再运行 `npm.cmd start`。密码在该终端会话中有效。
+- 在 `.env` 内填写真实设备清单，如 `GATEWAY_DEVICES='[{"id":"dog-001","name":"现场一号狗"}]'`。只有完成对应关系登记的设备才加入；未配置时界面提示配置设备。设备是否在线仍以实际回执为准。
+- 平台 MQTT 账号需获准订阅 `inspection/v1/+/replies`，并向已分配设备的 `requests` 发布。启用 `TASK_DEVICE_PROTOCOL=task-id-v1` 时还需订阅 `inspection/v1/+/task-events`；启用 `SCHEDULE_DEVICE_PROTOCOL=run-id-v1` 时还需订阅 `inspection/v1/+/run-events`，并会启动定时任务工作进程。初次只读联调可保持两个开关未设置。
+
 ## 0. 文档说明
 
 版本 v1.0 · 2026-11-13 · 待设备侧确认

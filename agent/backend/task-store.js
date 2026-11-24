@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { terminalTask } from '../core/task-state.js';
+import { normalizeTaskStatus, terminalTask } from '../core/task-state.js';
 import { problem } from './operations.js';
 
 export const taskChannel = 'inspection_task_changed';
@@ -150,7 +150,7 @@ export function taskStore(pool, transaction) {
 
 const liveProgress = ['active', 'accepted', 'queued', 'running'];
 function nextStatus(current, incoming) {
-  if (incoming === 'cancelled') incoming = 'canceled';
+  incoming = normalizeTaskStatus(incoming);
   if (['completed', 'canceled', 'failed'].includes(incoming)) return incoming;
   return liveProgress.indexOf(incoming) > liveProgress.indexOf(current) ? incoming : current;
 }

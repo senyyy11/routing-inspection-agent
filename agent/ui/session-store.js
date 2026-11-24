@@ -36,6 +36,15 @@ export function createSessionStore() {
       notify();
     },
     isSelected: key => resolve(selected) === resolve(key),
+    hasActiveRequest: () => [...records.values()].some(record => ['pending', 'queued'].includes(record.request?.state)),
+    remove(key) {
+      const target = resolve(key);
+      records.delete(target);
+      for (const [alias, id] of aliases) {
+        if (alias === key || id === target) aliases.delete(alias);
+      }
+      notify();
+    },
     complete(key, request) {
       update(key, { request, localRequest: false, lifecycle: request.state === 'failed' ? 'failed'
         : request.state === 'cancelled' ? 'cancelled' : resolve(selected) === resolve(key) ? 'idle' : 'completed_unseen' });

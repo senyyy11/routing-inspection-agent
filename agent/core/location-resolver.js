@@ -9,7 +9,10 @@ export function locationThresholds(env = {}) {
 }
 
 const defaults = locationThresholds();
-const normalize = value => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+const cnDigits = { 零: '0', 一: '1', 二: '2', 两: '2', 三: '3', 四: '4', 五: '5', 六: '6', 七: '7', 八: '8', 九: '9' };
+const normalizeNumbers = value => value.replace(/([零一二两三四五六七八九])(?=号点?)/g, (_, ch) => cnDigits[ch] ?? ch);
+const normalize = value => normalizeNumbers(value.normalize('NFKC').toLowerCase()).replace(/[^\p{L}\p{N}]/gu, '');
+const digitsOf = value => value.match(/\d+/g)?.join(',') ?? '';
 const synonymous = value => value.replace(/咖啡[厅馆店]/g, '咖啡').replace(/停车[场区]/g, '停车');
 const phonetic = value => normalize(pinyin(value, { toneType: 'none' }));
 const idOf = point => point.point_id ?? point.id;
@@ -50,6 +53,8 @@ function rank(query, term, queryPinyin) {
   if (query === key) return [0.97, 'normalized'];
   if (synonymous(query) === synonymous(key)) return [0.93, 'synonym'];
   if (queryPinyin && queryPinyin === phonetic(term)) return [/^[a-z]{5,}$/.test(query) ? 0.93 : 0.76, 'pinyin'];
+  const qDigits = digitsOf(query), kDigits = digitsOf(key);
+  if (qDigits && kDigits && qDigits !== kDigits) return [0, 'fuzzy'];
   const min = Math.min(query.length, key.length);
   const max = Math.max(query.length, key.length);
   if (min >= 2 && (query.includes(key) || key.includes(query))) return [0.66 + 0.17 * min / max, 'contains'];

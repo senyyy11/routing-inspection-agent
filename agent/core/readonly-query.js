@@ -23,14 +23,22 @@ export function validateQueries(queries, fromUi = false) {
     if (!record(ref, ['kind', 'value']) || !['none', 'current', 'last', 'named', ...(fromUi ? ['id'] : [])].includes(ref.kind)
       || (['id', 'named'].includes(ref.kind) ? !safeText(ref.value) : Object.hasOwn(ref, 'value'))) return null;
     if (Object.hasOwn(query, 'filters') && (query.subject !== 'point' || !validFilters(query.filters))) return null;
+    let device_scope;
     if (Object.hasOwn(query, 'device_scope')) {
       const scope = query.device_scope;
+      const kind = scope?.scope ?? 'bound';
       if (!['device', 'task'].includes(query.subject) || !record(scope, ['scope', 'names'])
-        || !['bound', 'all', 'named'].includes(scope.scope ?? 'bound') || (scope.scope === 'named'
-          ? !Array.isArray(scope.names) || !scope.names.length || scope.names.length > 50 || !scope.names.every(safeText)
-          : Object.hasOwn(scope, 'names'))) return null;
+        || !['bound', 'all', 'named'].includes(kind)) return null;
+      if (kind === 'named') {
+        if (!Array.isArray(scope.names) || !scope.names.length || scope.names.length > 50 || !scope.names.every(safeText)) return null;
+        device_scope = { scope: 'named', names: scope.names };
+      } else {
+        if (Object.hasOwn(scope, 'names') && scope.names != null
+          && (!Array.isArray(scope.names) || scope.names.length > 50 || !scope.names.every(safeText))) return null;
+        device_scope = { scope: kind };
+      }
     }
-    result.push({ ...query, ref, attributes: [...new Set(query.attributes)] });
+    result.push({ ...query, ...(device_scope && { device_scope }), ref, attributes: [...new Set(query.attributes)] });
   }
   return result;
 }
@@ -107,7 +115,7 @@ export async function readQueries(queries, context, legacy) {
     const defaultId = followsDevice && pronoun && (!query.device_scope || query.device_scope.scope === 'bound')
       ? context.queryFocus ?? session.deviceId : session.deviceId;
     const named = explicit.length === 1 ? { scope: 'one', device_ids: [explicit[0].id] } : undefined;
-    const selection = ['assistant', 'capability'].includes(query.subject) ? { devices: [] }
+    const selection = ['assistant', 'capability', 'session'].includes(query.subject) ? { devices: [] }
       : resolveDeviceScope(catalog, requestedDevice(query.device_scope) ?? legacy?.pointDevice ?? named, defaultId, query.subject === 'point');
     const devices = legacy?.sessionDevices && query.subject === 'task' ? catalog.devices : selection.devices ?? [];
     if (!selection.error && followsDevice && devices.length === 1 && explicit.some(device => device.id === devices[0].id)) context.setQueryFocus?.(devices[0].id);
@@ -151,6 +159,7 @@ export async function readQueries(queries, context, legacy) {
       .filter(Boolean).map(point => ({ ...point, skill: catalog.detections[point.detection] })) : [];
     if (query.subject === 'route_config') resolved.label += `（共 ${defaultRoute.length} 个点位）`;
     if (query.subject === 'device' && devices.length === 1 && resolved.status === 'ok') resolved.label = devices[0].name;
+    if (query.subject === 'session' && supported.length === 1 && resolved.status === 'ok') resolved.label = entry.attributes[supported[0]].label;
     trace?.('query_reference', { query, status: resolved.status, selected: resolved.item?.id, candidates: resolved.choices?.map(option => option.item.id) ?? [] });
     const identifiers = [...tasks.flatMap(item => [item.id, item.taskId]), ...schedules.map(item => item.id), ...drafts.map(item => item.id),
       session.pending?.id, ...catalog.devices.map(item => item.id), ...catalog.points.map(item => item.id)];
@@ -165,6 +174,7 @@ export async function readQueries(queries, context, legacy) {
           ...(query.ref.kind === 'current' && query.subject === 'task' && { current: true }), ...(legacy?.limit && { limit: legacy.limit }) });
       });
     }
+    const deviceStatusEntries = [];
     if (resolved.status === 'ok') for (const attribute of supported) {
       const reader = entry.attributes[attribute];
       let read;
@@ -176,14 +186,60 @@ export async function readQueries(queries, context, legacy) {
       const value = typeof read === 'object' ? read : { value: read };
       if (value.status && value.status !== 'ok') result.status = value.status;
       if (value.as_of) result.as_of = value.as_of;
-      const label = query.subject === 'device' || query.subject === 'point' ? '' : reader.label;
+      const label = query.subject === 'device' || query.subject === 'point' || (query.subject === 'session' && supported.length === 1) ? '' : reader.label;
       // The model reader validates provider identifiers separately from internal task/point identifiers.
       const display = query.subject === 'assistant' && attribute === 'model' ? value.value : safe(value.value);
-      result.values.push({ attribute, label, value: display, ...(value.note && { note: safe(value.note) }) });
+      const item = { attribute, label, value: display, ...(value.note && { note: safe(value.note) }) };
+      if (query.subject === 'device' && value.deviceLines) deviceStatusEntries.push({ item, lines: value.deviceLines });
+      result.values.push(item);
       if (value.extra?.images) extras.images = [...(extras.images ?? []), ...value.extra.images.map(image =>
         ({ ...image, label: safe(image.label ?? '巡检图片') }))];
       if (value.extra?.locationResults) extras.locationResults = value.extra.locationResults;
       if (value.extra?.scopeOptions) extras.scopeOptions = value.extra.scopeOptions.filter(name => safe(name) === name);
+    }
+    if (deviceStatusEntries.length > 1) {
+      if (devices.length === 1) {
+        const merged = new Map(), drop = new Set();
+        for (const { item, lines } of deviceStatusEntries) {
+          const unavailable = lines[0]?.unavailable;
+          if (!unavailable) continue;
+          const group = merged.get(unavailable.detail);
+          if (group) {
+            if (!group.labels.includes(unavailable.label)) group.labels.push(unavailable.label);
+            group.item.value = safe(`${group.labels.join('、')}未确认（未取得回执）。${unavailable.detail}`);
+            drop.add(item);
+          } else {
+            merged.set(unavailable.detail, { item, labels: [unavailable.label] });
+          }
+        }
+        if (drop.size) result.values = result.values.filter(item => !drop.has(item));
+      } else if (devices.length > 1) {
+        const byDevice = devices.map((device, index) => {
+          const parts = [], unavailableByDetail = new Map();
+          for (const { lines } of deviceStatusEntries) {
+            const line = lines[index];
+            if (!line) continue;
+            if (line.unavailable) {
+              const labels = unavailableByDetail.get(line.unavailable.detail);
+              if (labels) {
+                if (!labels.includes(line.unavailable.label)) labels.push(line.unavailable.label);
+              } else {
+                const entryLabels = [line.unavailable.label];
+                unavailableByDetail.set(line.unavailable.detail, entryLabels);
+                parts.push({ detail: line.unavailable.detail, labels: entryLabels });
+              }
+            } else {
+              parts.push({ text: line.value });
+            }
+          }
+          const summary = parts.map(part => part.text ?? `${part.labels.join('、')}未确认（未取得回执）。${part.detail}`).join('；');
+          return `${device.name}：${summary}`;
+        });
+        const first = deviceStatusEntries[0].item;
+        const drop = new Set(deviceStatusEntries.slice(1).map(entry => entry.item));
+        first.value = safe(byDevice.join('\n'));
+        result.values = result.values.filter(item => !drop.has(item));
+      }
     }
     if (resolved.status === 'unsupported' || supported.length !== query.attributes.length) {
       if (resolved.status === 'ok') result.status = 'unsupported';

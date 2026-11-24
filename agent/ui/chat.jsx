@@ -4,11 +4,12 @@ import { Virtuoso } from 'react-virtuoso';
 import { sessionStore } from './session-store.js';
 import { parseEvents } from './stream.js';
 import { TaskPanel } from './task-panel.jsx';
-import { SchedulePanel, ScheduleSummary } from './schedule-panel.jsx';
-import { RouteStops } from './route-stops.jsx';
+import { SchedulePanel } from './schedule-panel.jsx';
 import { useTaskFeed } from './task-feed.js';
-import { taskLabels, terminalTask } from '../core/task-state.js';
-import { priorityLabel } from '../core/inspection-skill.js';
+import { terminalTask } from '../core/task-state.js';
+import { timelineWithCurrentCards } from './proposal-card.jsx';
+import { Message } from './message.jsx';
+import { DeleteChatDialog } from './delete-chat-dialog.jsx';
 
 const icons = {
   plus: 'M12 5v14M5 12h14',
@@ -41,193 +42,6 @@ const suggestions = [
   ['clock', '选择巡检区域', null],
   ['image', '查看任务结果', null]
 ];
-
-function ProposalCard({ card, current, disabled, targetEnded, onChoice, onAction }) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!current) return;
-    setNow(Date.now());
-    const timer = setInterval(() => {
-      const time = Date.now();
-      setNow(time);
-      if (time >= card.expiresAt) clearInterval(timer);
-    }, 250);
-    return () => clearInterval(timer);
-  }, [card.expiresAt, current]);
-  const seconds = Math.max(0, Math.ceil((card.expiresAt - now) / 1000));
-  const active = current && seconds > 0;
-  const details = card.details;
-  const title = card.kind === 'schedule' ? '定时规则确认' : card.kind === 'cancel' ? '确认取消任务' : '巡检任务确认';
-  const route = card.kind !== 'cancel' && <RouteStops details={details} disabled={disabled} onReplace={active
-    ? (index, item) => onAction(`将第 ${index + 1} 站换成${item.name}`, { type: 'replace_location', id: card.id, index, pointId: item.point_id })
-    : undefined} />;
-  return <section className={route ? 'proposal-card proposal-card--route' : 'proposal-card'} aria-label={title}>
-    <header><strong>{title}</strong><span>{active ? `${seconds} 秒内确认` : current ? '已过期' : '已关闭'}</span></header>
-    {card.crossDeviceHint && <p className="cross-device-hint" role="note">{card.crossDeviceHint}</p>}
-    {card.kind === 'schedule' ? <ScheduleSummary details={details} route={route} /> : <>
-      {route}
-      <dl>
-        <dt>设备</dt><dd>{details.device}</dd>
-        {card.kind === 'cancel' ? <><dt>任务编号</dt><dd>{card.taskId}</dd>
-          {details.points?.length > 0 && <><dt>目的地</dt><dd>{details.points.map(point => point.name).join(' → ')}</dd></>}</> : <>
-          <dt>执行时间</dt><dd>{details.time}</dd>
-          <dt>预计时长</dt><dd>{details.duration ?? '设备未提供'}</dd>
-          <dt>参数</dt><dd>{details.count} 次 · {details.prioritySnapshot
-            ? priorityLabel(details.prioritySnapshot.priority, details.prioritySnapshot.priority_source) : details.priority}</dd>
-          {card.device_state_at_confirm?.taskId && <><dt>正在运行</dt><dd>任务 {card.device_state_at_confirm.taskId}</dd></>}
-        </>}
-      </dl>
-    </>}
-    {card.hint && <p className="proposal-hint">{card.hint}</p>}
-    {card.kind !== 'schedule' && details.notices?.map((notice, index) => <p className="proposal-hint" key={index}>{notice.text}</p>)}
-    {active && <footer>
-      {card.options?.map(option => <button key={option.choice} disabled={disabled}
-        className={option.danger ? 'danger' : option.primary ? 'accent' : undefined}
-        onClick={() => onChoice(card, option.choice, option.label)}>{option.label}</button>)}
-      {card.device_state_at_confirm?.state === 'unavailable' &&
-        <button disabled={disabled} onClick={() => onChoice(card, 'refresh', '重新检查设备状态')}>重新检查</button>}
-      {card.kind === 'cancel' && <button className="accent" disabled={disabled || targetEnded}
-        onClick={() => onChoice(card, 'cancel', '确认取消任务')}>{targetEnded ? '任务已结束' : '确认取消'}</button>}
-      {card.kind === 'schedule' && <button className="accent" disabled={disabled}
-        onClick={() => onChoice(card, 'activate_schedule', '确认定时规则')}>{card.crossDeviceHint ? `确认下发给${details.device}` : '确认规则'}</button>}
-      <button disabled={disabled} onClick={() => onChoice(card, 'dismiss', '取消本次下发')}>
-        {card.mayPreempt ? '取消本次下发' : '取消'}</button>
-      {card.kind === 'submit' && !card.mayPreempt &&
-        <button disabled={disabled} onClick={() => onChoice(card, 'edit', '修改参数')}>修改参数</button>}
-    </footer>}
-  </section>;
-}
-
-function timelineWithCurrentCards(messages) {
-  const latestCards = new Map();
-  const selectedFallbacks = new Map(messages.filter(message => message.selectedFallback).map(message => [message.selectedFallback.id, message.selectedFallback]));
-  for (const { card } of messages) {
-    if (card?.groupId) latestCards.set(card.groupId, card);
-  }
-  return messages.map(original => {
-    const message = original.fallback && selectedFallbacks.has(original.fallback.id) ? { ...original, selectedFallback: selectedFallbacks.get(original.fallback.id) } : original;
-    const groupId = message.card?.groupId;
-    if (!groupId) return message;
-    const card = latestCards.get(groupId);
-    latestCards.delete(groupId);
-    return { ...message, card };
-  });
-}
-
-function taskTitle(task) {
-  return task.summary?.points?.map(point => point.name).join(' → ') || `任务 ${task.taskId ?? '待核实'}`;
-}
-
-function TaskChoices({ choices, taskById, disabled, onAction }) {
-  return <section className="proposal-card task-choices" aria-label="选择任务">
-    <header><strong>选择任务</strong></header>
-    <footer>{choices.items.map(item => {
-      const task = taskById.get(item.id) ?? item;
-      return <button key={item.id} disabled={disabled || (choices.intent === 'cancel' && terminalTask(task.status))}
-        onClick={() => onAction('选择任务 ' + task.taskId, { type: choices.intent === 'cancel' ? 'cancel_request' : 'task_result',
-          intent: choices.intent, taskId: item.id, ...(choices.limit && { limit: choices.limit }) })}>
-        {task.summary?.device && `${task.summary.device} · `}{taskTitle(task)} · {task.taskId} · {taskLabels[task.status] ?? '待核实'}</button>;
-    })}
-      {choices.deviceCurrent && <button disabled={disabled}
-        onClick={() => onAction('核对设备正在运行的任务', { type: 'cancel_device_current', deviceId: choices.deviceCurrentId })}>
-        核对设备正在运行的任务</button>}
-    </footer>
-  </section>;
-}
-
-function TaskStateCard({ task, disabled, onAction }) {
-  return <section className="proposal-card task-state-card" aria-label={`任务 ${task.taskId ?? '待核实'}`}>
-    <header><strong>{taskTitle(task)}</strong><span role="status">{taskLabels[task.status] ?? '待核实'}</span></header>
-    {task.taskId && <small>{task.summary?.device && `${task.summary.device} · `}任务 {task.taskId}</small>}
-    {(task.cancelState || task.reason) && <p className="proposal-hint" role="status">
-      {task.cancelState === 'pending' ? '设备已接收取消请求，等待最终结果。' : task.cancelState === 'unknown'
-        ? '取消结果待核实。' : task.reason}</p>}
-    {task.taskId && !disabled && <footer>
-      {Object.entries({ status: '进度', alarms: '告警', images: '图片' }).map(([intent, label]) =>
-        <button key={intent} onClick={() => onAction(`查询任务 ${task.taskId} ${label}`, { type: 'task_result', intent, taskId: task.id })}>{label}</button>)}
-      {!terminalTask(task.status) && <button onClick={() => onAction('申请取消任务 ' + task.taskId,
-        { type: 'cancel_request', taskId: task.id })}>取消任务</button>}
-    </footer>}
-  </section>;
-}
-
-function Message({ message, pendingId, locationChoiceId, pendingRouteEditId, taskDraft, conversationDeviceId, interpretationId, debug, fallback, disabled, confirmationDisabled, archived, taskById, taskByDeviceId, onChoice, onAction, onScope }) {
-  const user = message.role === 'user';
-  const task = taskById.get(message.dispatch?.id) ?? taskByDeviceId.get(`${message.dispatch?.deviceId}/${message.dispatch?.taskId}`);
-  const target = taskById.get(message.card?.localTaskId);
-  return <article className={'message ' + (user ? 'user-message' : 'assistant-message')} data-message-role={message.role}>
-    {!user && <span className="reply-mark" aria-hidden="true">✳</span>}
-    <div className="message-content">
-      {message.kind === 'chat' && <small>模型回复</small>}
-      <div className="message-text">{message.text || <span className="working">{message.stage ?? '正在处理'}</span>}
-        {message.streaming && message.text && <span className="caret" aria-hidden="true" />}
-      </div>
-      {message.card && <ProposalCard card={message.card} current={message.card.id === pendingId}
-        disabled={confirmationDisabled || archived} targetEnded={terminalTask(target?.status)} onChoice={onChoice} onAction={onAction} />}
-      {message.scopeOptions?.length > 0 && !archived && <div className="route-alternatives">
-        <button type="button" disabled={disabled} onClick={() => onScope('')}>取消区域限制</button>
-        {message.scopeOptions.map(name => <button type="button" key={name} disabled={disabled} onClick={() => onScope(name)}>切换到{name}</button>)}
-      </div>}
-      {message.locationChoice?.id === locationChoiceId && locationChoiceId && !archived &&
-        <section className="proposal-card task-choices" aria-label="选择巡检点位"><footer>
-          {message.locationChoice.candidates.map(point => <button key={point.point_id} type="button" disabled={disabled}
-            onClick={() => onAction(`选择${point.name}`, { type: 'choose_location', id: locationChoiceId, pointId: point.point_id })}>
-            {point.name}（{point.region}）</button>)}
-        </footer></section>}
-      {message.taskChoices && <TaskChoices choices={message.taskChoices} taskById={taskById}
-        disabled={disabled || archived} onAction={onAction} />}
-      {message.queryOptions?.length > 0 && !archived && <section className="proposal-card task-choices" aria-label="选择查询对象"><footer>
-        {message.queryOptions.map(({ label, ...option }, index) => <button type="button" key={index} disabled={disabled}
-          onClick={() => onAction(`查询${label}`, { ...option, type: 'query_selection' })}>{label}</button>)}
-      </footer></section>}
-      {message.slotOptions?.length > 0 && !archived && <SlotChoices options={message.slotOptions}
-        taskDraft={taskDraft} pendingRouteEditId={pendingRouteEditId} conversationDeviceId={conversationDeviceId}
-        disabled={disabled} onAction={onAction} />}
-      {message.fallback && !archived && <FallbackChoices message={message} fallback={fallback} disabled={disabled} onAction={onAction} />}
-      {message.clarificationChoice && !archived && <section className="proposal-card task-choices" aria-label="澄清请求">
-        {message.clarificationChoice.id !== interpretationId ? <small>已过期</small> : <footer>
-          {(message.clarificationChoice.kind === 'mode'
-            ? [['update', '修改当前草稿'], ['new', '新建任务']] : [['query', '查询信息'], ['submit_task', '下发任务']]).map(([value, label]) =>
-            <button type="button" key={value} disabled={disabled}
-              onClick={() => onAction(label, { type: 'choose_interpretation', id: message.clarificationChoice.id,
-                [message.clarificationChoice.kind === 'mode' ? 'forced_mode' : 'forced_intent']: value })}>{label}</button>)}
-        </footer>}
-      </section>}
-      {debug && !user && message.debug && <small className="message-debug">
-        {message.debug.intent ?? '—'} · {message.debug.source ?? '—'} · {message.debug.fallback_reason ?? '无兜底'} · {message.debug.retried ? '已重试' : '未重试'} · {message.debug.model_id ?? '服务商未返回模型 ID'}
-      </small>}
-      {task && <TaskStateCard task={task} disabled={disabled || archived} onAction={onAction} />}
-      {message.images?.filter(image => /^https?:\/\/|^data:image\/svg\+xml,/.test(image.url)).map((image, index) =>
-        <img key={index} src={image.url} alt={image.label ?? '巡检图片'} loading="lazy" />)}
-    </div>
-  </article>;
-}
-
-function SlotChoices({ options, taskDraft, pendingRouteEditId, conversationDeviceId, disabled, onAction }) {
-  const valid = action => action.draft_id === (taskDraft?.draft_id ?? null)
-    && (action.type === 'route_edit_choice' ? action.pending_edit_id === pendingRouteEditId
-      : action.type === 'cancel_change' ? Boolean(taskDraft?.pending_change)
-        : action.target_device === (taskDraft ? taskDraft.slots.target_device.value?.id ?? null : conversationDeviceId));
-  const active = options.some(({ action }) => valid(action));
-  return <section className="proposal-card task-choices" aria-label="补充任务信息">
-    {!active ? <small>已过期</small> : <footer>{options.map(({ label, action }, index) =>
-      <button type="button" key={index} disabled={disabled || !valid(action)} onClick={() => onAction(label, action)}>{label}</button>)}</footer>}
-  </section>;
-}
-
-function FallbackChoices({ message, fallback, disabled, onAction }) {
-  const choice = message.fallback;
-  const active = fallback?.id === choice.id && !fallback.selected && !fallback.resolved;
-  const chosen = message.selectedFallback;
-  const selected = chosen?.id === choice.id ? chosen.label : fallback?.id === choice.id
-    ? typeof fallback.selected === 'string' ? fallback.selected : fallback.selected?.label ?? fallback.selected_label : null;
-  return <section className="proposal-card task-choices" aria-label="请选择下一步">
-    {!active ? <small>{selected ? `已选择：${selected}` : '已过期'}</small> : <footer>
-      {choice.options.map(({ label, action }) => <button key={label} type="button" disabled={disabled}
-        onClick={() => onAction(label, action)}>{label}</button>)}
-    </footer>}
-  </section>;
-}
 
 function Thread({ selection, device, catalog, modelName, disabled, onUpdate, onCreated, onTaskChange, debug }) {
   const recordKey = selection.key ?? selection.id;
@@ -535,34 +349,9 @@ function Thread({ selection, device, catalog, modelName, disabled, onUpdate, onC
           <button type="button" onClick={() => setAreaOpen(false)}>完成</button>
         </div>}
       </form>}
-      <p className="footnote">{archived ? '已归档 · 历史记录' : request.state === 'queued' ? '排队中…' : sending ? '正在处理请求…' : '本地模拟环境 · 设备回执以对话中的记录为准'}</p>
+      <p className="footnote">{archived ? '已归档 · 历史记录' : request.state === 'queued' ? '排队中…' : sending ? '正在处理请求…' : '设备回执以对话中的记录为准'}</p>
     </div>
   </>;
-}
-
-function DeleteChatDialog({ chat, error, busy, onCancel, onConfirm }) {
-  const dialogRef = useRef(null);
-  const cancelRef = useRef(null);
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    dialog.showModal();
-    cancelRef.current.focus();
-    return () => dialog.close();
-  }, []);
-
-  return <dialog ref={dialogRef} className="delete-dialog" aria-labelledby="delete-dialog-title"
-    aria-describedby="delete-dialog-description" aria-busy={busy}
-    onCancel={event => { event.preventDefault(); if (!busy) onCancel(); }}>
-    <button type="button" className="delete-dialog-close" aria-label="关闭删除确认" disabled={busy} onClick={onCancel}>×</button>
-    <h2 id="delete-dialog-title">删除会话？</h2>
-    <p id="delete-dialog-description">「{chat.title || '新任务'}」将从会话列表中移除。此操作无法在页面撤销。</p>
-    {error && <p className="delete-dialog-error" role="alert">{error}</p>}
-    <footer>
-      <button type="button" ref={cancelRef} disabled={busy} onClick={onCancel}>取消</button>
-      <button type="button" className="delete-dialog-confirm" disabled={busy} onClick={onConfirm}>
-        {busy ? '正在删除…' : '删除会话'}</button>
-    </footer>
-  </dialog>;
 }
 
 function SessionIndicator({ state }) {
@@ -602,9 +391,15 @@ function App() {
   const [schedulesOpen, setSchedulesOpen] = useState(false);
   const [scheduleNotice, setScheduleNotice] = useState(null);
   const lastScheduleNotice = useRef(null);
-  async function reload() {
+  const reloadingRef = useRef(false);
+  const catalogLoadedRef = useRef(false);
+  async function reload(forceCatalog = false) {
+    if (reloadingRef.current) return;
+    reloadingRef.current = true;
     try {
-      const next = await json('/api/chats');
+      const needCatalog = forceCatalog || !catalogLoadedRef.current;
+      const next = await json('/api/chats' + (needCatalog ? '' : '?chatsOnly=1'));
+      if (next.catalog) catalogLoadedRef.current = true;
       for (const chat of next.chats) {
         const state = sessionStore.get(chat.id);
         if (!state.localRequest && chat.request) {
@@ -620,11 +415,31 @@ function App() {
           }
         }
       }
-      setData(next); setFailure('');
-    }
-    catch (err) { setFailure(err.message); }
+      setData(previous => ({ ...previous, ...next, catalog: next.catalog ?? previous?.catalog }));
+      setFailure('');
+    } catch (err) { setFailure(err.message); }
+    finally { reloadingRef.current = false; }
   }
-  useEffect(() => { reload(); const timer = setInterval(reload, 2000); return () => clearInterval(timer); }, []);
+  useEffect(() => {
+    let active = true;
+    let timer;
+    const schedule = () => {
+      clearTimeout(timer);
+      if (!active || document.visibilityState === 'hidden') return;
+      const interval = sessionStore.hasActiveRequest() ? 2000 : 10000;
+      timer = setTimeout(async () => {
+        await reload();
+        schedule();
+      }, interval);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') { void reload().then(schedule); }
+      else clearTimeout(timer);
+    };
+    void reload(true).then(schedule);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => { active = false; clearTimeout(timer); document.removeEventListener('visibilitychange', onVisibility); };
+  }, []);
   useEffect(() => {
     if (!showArchived) return;
     let current = true;
@@ -674,6 +489,7 @@ function App() {
   }, []);
   if (!data) return <main className="loader">{failure || '正在加载巡检工作台…'}</main>;
   const selectedDevice = data.catalog.devices.find(device => device.id === selection?.deviceId) ?? data.catalog.devices[0];
+  if (!selectedDevice) return <main className="loader">尚未配置网关设备。请配置 GATEWAY_DEVICES 后重新启动智能体。</main>;
   const controlsBusy = removing;
   const focused = selection?.id;
   const visibleChats = showArchived ? archivedChats ?? [] : data.chats;
@@ -713,6 +529,7 @@ function App() {
       if (focused === chat.id || selection?.id === chat.id) select(chat.deviceId, archive ? chat.id : null);
       setData(previous => ({ ...previous, chats: previous.chats.filter(item => item.id !== chat.id) }));
       setArchivedChats(previous => previous?.filter(item => item.id !== chat.id) ?? null);
+      if (!archive) sessionStore.remove(chat.id);
       setArchiveRevision(value => value + 1);
       setTaskRevision(value => value + 1);
       if (!archive) setDeleteTarget(null);
@@ -757,7 +574,7 @@ function App() {
       </div>
       <button type="button" className="quiet settings-toggle" onClick={() => setSettingsOpen(value => !value)}>设置</button>
       {settingsOpen && <label className="debug-setting"><input type="checkbox" checked={debug} onChange={event => { setDebug(event.target.checked); localStorage.setItem('inspection-debug', event.target.checked ? '1' : '0'); }} />显示调试信息</label>}
-      <div className="sidebar-footer"><span className="local-indicator" /> 本地模拟 <small>{data.mode === 'model' ? '模型解析' : '仅页面操作'}</small></div>
+      <div className="sidebar-footer"><span className="local-indicator" /> {data.catalog.environment === 'live' ? '网关接入' : '本地模拟'} <small>{data.mode === 'model' ? '模型解析' : '仅页面操作'}</small></div>
     </aside>
     {menuChat && !controlsBusy && <div className="chat-context-menu" role="menu" aria-label="会话操作" ref={menuRef}
       style={{ left: `clamp(8px, ${chatMenu.x}px, calc(100vw - 156px))`, top: `clamp(8px, ${chatMenu.y}px, calc(100vh - 96px))` }}

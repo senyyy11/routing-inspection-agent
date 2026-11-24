@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { commandKey, inspectionProposal, prepareInspection } from '../core/workflow.js';
-import { taskLabels, terminalTask } from '../core/task-state.js';
+import { cancelReceiptLabels, normalizeTaskStatus, taskLabels, terminalTask } from '../core/task-state.js';
 import { dispatchPolicy, readDeviceSnapshot } from './dispatch-policy.js';
 import { prioritySnapshot } from '../core/inspection-skill.js';
 import { routeDifference } from '../core/route-editor.js';
@@ -119,15 +119,14 @@ async function cancelTask(pending, tools) {
     }
   }
   const result = await tools.cancel(pending.taskId);
-  const labels = { canceled: '已取消', cancelled: '已取消', accepted: '设备已接收取消请求',
-    rejected: '设备拒绝取消', running: '设备报告任务仍在运行', queued: '设备报告任务仍在排队' };
+  const normalized = normalizeTaskStatus(result.status);
   const reason = typeof result.reason === 'string' ? ` ${result.reason}` : '';
-  const status = typeof result.status === 'string' && Object.hasOwn(labels, result.status)
-    ? labels[result.status] : taskLabels[result.status] ?? '取消结果待核实';
+  const status = typeof normalized === 'string' && Object.hasOwn(cancelReceiptLabels, normalized)
+    ? cancelReceiptLabels[normalized] : taskLabels[normalized] ?? '取消结果待核实';
   return say(`任务 ${pending.taskId}：${status}。${reason}`);
 }
 
-export async function executeConfirmation(session, action, tools, store, catalog) {
+export async function executeConfirmation(session, action, tools, store, catalog, turn) {
   const pending = checkConfirmation(session, action);
   const rejected = ['dismiss', 'edit'].includes(action.choice);
   const claimed = { ...pending, state: rejected ? 'rejected' : 'confirmed' };
@@ -137,12 +136,23 @@ export async function executeConfirmation(session, action, tools, store, catalog
     device_state_at_confirm: pending.device_state_at_confirm ?? null,
     previousTaskId: pending.device_state_at_confirm?.taskId ?? pending.taskId ?? null
   };
-  if (!await store.claimConfirmation({ ...session, pending: claimed, operation }, pending.id)) {
+  if (!await store.claimConfirmation({ ...session, pending: claimed, operation }, pending.id, undefined, turn)) {
     throw problem(409, '这张卡片已失效，请重新核对。');
   }
   session.pending = null;
-  if (pending.kind === 'submit' && session.taskDraft) session.taskDraft.status = 'ready';
   session.operation = operation;
+  if (action.choice === 'dismiss' && pending.kind === 'submit') {
+    session.taskDraft = null;
+    session.draft = {};
+    session.draftDeviceId = null;
+    session.draftSources = {};
+    session.clarification = null;
+    session.locationChoice = null;
+    session.pendingRouteEdit = null;
+    session.draftVersion = (session.draftVersion ?? 0) + 1;
+    return say('已撤回这次操作提议。');
+  }
+  if (pending.kind === 'submit' && session.taskDraft) session.taskDraft.status = 'ready';
   if (rejected && session.taskDraft) delete session.taskDraft.pending_change;
   if (rejected) return say(action.choice === 'edit' ? '请在聊天中告诉我需要修改哪些参数。' : '已撤回这次操作提议。');
   if (action.choice === 'cancel') {
@@ -222,8 +232,6 @@ export async function executeConfirmation(session, action, tools, store, catalog
     return say(`${notice}未收到可确认的新任务编号或状态，请核实设备记录。`);
   }
   operation.state = 'dispatched';
-  session.taskDraft = null;
-  session.draftDeviceId = null;
   operation.taskId = result.taskId;
   operation.deviceStatus = result.status;
   const status = result.status === 'running' ? '已开始巡检' : taskLabels[result.status];

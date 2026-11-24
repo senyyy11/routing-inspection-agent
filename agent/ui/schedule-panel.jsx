@@ -1,13 +1,9 @@
 import { useEffect, useState } from 'react';
 import { RouteStops } from './route-stops.jsx';
 import { inspectionSkill, priorityLabel, priorityLabels as priorities } from '../core/inspection-skill.js';
+import { scheduleRunLabels } from '../core/task-state.js';
 
-const states = {
-  active: '已启用', updating: '待生效', paused: '已暂停', expired: '已过期', deleted: '已删除',
-  pending_dispatch: '待下发', dispatching: '下发中', dispatched: '设备已接收',
-  running: '执行中', completed: '已完成', failed: '失败', skipped: '已跳过',
-  cancelled: '已取消', cancel_pending: '取消待确认', unknown: '状态未知', superseded: '已被修改替代', missed: '已错过'
-};
+const states = { ...scheduleRunLabels, failed: '失败' };
 
 async function request(path, input) {
   const response = await fetch(path, input === undefined ? {} : {

@@ -5,8 +5,10 @@ export function catalogPoint(point) {
   return { ...point, id: point.point_id, area: point.region, lat: point.coords?.lat, lng: point.coords?.lng };
 }
 
+const cnNumber = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
 function seed(number, name, aliases, region, type, coords, description, detection) {
-  return { point_id: `p${number}`, number: `${number}号点`, name, aliases: [...aliases, `${number}号点`],
+  const cnAlias = cnNumber[number] ? [`${cnNumber[number]}号点`] : [];
+  return { point_id: `p${number}`, number: `${number}号点`, name, aliases: [...new Set([...aliases, ...cnAlias, `${number}号点`])],
     region, type, coords: { lat: coords[0], lng: coords[1] }, description, detection,
     available_on: ['dog-001', 'dog-002'], status: 'enabled' };
 }
@@ -29,3 +31,17 @@ export const catalog = {
   points: pointSeeds.map(catalogPoint),
   defaultRoute: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8']
 };
+
+export function runtimeCatalog(env) {
+  let devices;
+  try {
+    devices = JSON.parse(env.GATEWAY_DEVICES ?? '[]');
+  } catch {
+    throw new Error('GATEWAY_DEVICES 必须是 JSON 数组。');
+  }
+  if (!Array.isArray(devices) || devices.some(d => typeof d?.id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(d.id)
+    || typeof d.name !== 'string' || !d.name.trim()) || new Set(devices.map(d => d.id)).size !== devices.length) {
+    throw new Error('GATEWAY_DEVICES 中每台设备需要唯一的 id（字母、数字、下划线或短横线）和名称 name。');
+  }
+  return { ...catalog, devices: devices.map(({ id, name }) => ({ id, name })), points: [], defaultRoute: [], environment: 'live' };
+}

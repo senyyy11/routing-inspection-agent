@@ -1,12 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import mqtt from 'mqtt';
 
-// DEVICE_STUB: topic names, payloads and QoS are provisional pending the real device contract.
-export const prefix = 'inspection/demo';
-export const requestTopic = id => `${prefix}/${id}/requests`;
-export const replyTopic = id => `${prefix}/${id}/replies`;
-export const runEventTopic = id => `${prefix}/${id}/run-events`;
-export const taskEventTopic = id => `${prefix}/${id}/task-events`;
+export function deviceTopics(demo) {
+  const prefix = demo ? 'inspection/demo' : 'inspection/v1';
+  return {
+    prefix,
+    requestTopic: id => `${prefix}/${id}/requests`,
+    replyTopic: id => `${prefix}/${id}/replies`,
+    runEventTopic: id => `${prefix}/${id}/run-events`,
+    taskEventTopic: id => `${prefix}/${id}/task-events`
+  };
+}
+// Existing simulator callers use the internal namespace.
+export const { prefix, requestTopic, replyTopic, runEventTopic, taskEventTopic } = deviceTopics(true);
 const replyTimeout = 4000;
 const maxReplyBytes = 1024 * 1024;
 const mutations = new Set(['create', 'cancel', 'interrupt', 'cancel_pending']);
@@ -29,11 +35,12 @@ function validReply(action, result) {
     && typeof image.url === 'string' && (image.label == null || typeof image.label === 'string')));
 }
 
-export async function openDevice(url, onRunEvent, onTaskEvent) {
-  const client = mqtt.connect(url, { connectTimeout: 5000, queueQoSZero: false, resubscribe: false });
+export async function openDevice(url, onRunEvent, onTaskEvent, { demo = true, ca, password } = {}) {
+  const { prefix, requestTopic, replyTopic, taskEventTopic, runEventTopic } = deviceTopics(demo);
+  const client = mqtt.connect(url, { protocolVersion: demo ? 4 : 5, ca, password, connectTimeout: 5000, queueQoSZero: false, resubscribe: false });
   client.on('error', error => console.error('MQTT:', error.code ?? error.name));
   const pending = new Map();
-  const responseFilter = `${prefix}/+/replies`;
+  const responseFilter = replyTopic('+');
   const filters = [responseFilter, ...(onRunEvent ? [runEventTopic('+')] : []), ...(onTaskEvent ? [taskEventTopic('+')] : [])];
   let ready = false;
   function disconnect() {
@@ -65,7 +72,9 @@ export async function openDevice(url, onRunEvent, onTaskEvent) {
     if (packet.retain || bytes.length > maxReplyBytes) return;
     try {
       const result = JSON.parse(bytes.toString());
-      const deviceId = topic.split('/')[2];
+      if (!topic.startsWith(prefix + '/')) return;
+      const deviceId = topic.slice(prefix.length + 1).split('/')[0];
+      if (!deviceId) return;
       if (onRunEvent && topic === runEventTopic(deviceId) && validReply('status', result)) {
         void Promise.resolve().then(() => onRunEvent(deviceId, result))
           .catch(error => console.error('Run event:', error.code ?? error.name));

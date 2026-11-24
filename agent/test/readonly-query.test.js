@@ -147,3 +147,74 @@ test('schedule and capability readers use their own data sources', async () => {
   assert.match(result.text, /每天 08:00.*默认路线：东门.*已完成.*08:00.*已启用[\s\S]*我可以：巡检/);
   assert.ok(!result.text.includes(id));
 });
+
+test('session query reports current selected scope area and target device without needing a pending card', async () => {
+  const session = { id: 'chat-area', deviceId: 'dog-001', phase: 'draft', draft: {}, draftDeviceId: 'dog-002' };
+  const unset = await readQueries([query('session', 'scope_area')], { session, catalog, tools: {} });
+  assert.equal(unset.queryResults[0].status, 'ok');
+  assert.match(unset.text, /^当前选定区域：未限定（不限区域；可选区域：东区、西区、南区、北区）。$/);
+
+  const scoped = await readQueries([query('session', 'scope_area')], { session, catalog, tools: {}, uiScopeArea: '南区' });
+  assert.equal(scoped.queryResults[0].status, 'ok');
+  assert.equal(scoped.text, '当前选定区域：南区（用于限定点位名称解析）。');
+
+  const target = await readQueries([query('session', 'target_device')], { session, catalog, tools: {} });
+  assert.equal(target.text, '当前目标设备：二号狗。');
+});
+
+test('bound and all device_scope tolerate redundant names and normalize them away', async t => {
+  const normalizedBound = validateQueries([{
+    subject: 'device', ref: { kind: 'current' }, attributes: ['status', 'battery', 'current_task'],
+    device_scope: { scope: 'bound', names: ['现场一号狗'] }
+  }]);
+  assert.deepEqual(normalizedBound[0].device_scope, { scope: 'bound' });
+  const normalizedAll = validateQueries([{
+    subject: 'device', attributes: ['status'], device_scope: { scope: 'all', names: [] }
+  }]);
+  assert.deepEqual(normalizedAll[0].device_scope, { scope: 'all' });
+  assert.equal(validateQueries([{ subject: 'device', attributes: ['status'], device_scope: { scope: 'named', names: [] } }]), null);
+  assert.equal(validateQueries([{ subject: 'device', attributes: ['status'], device_scope: { scope: 'bound', names: [''] } }]), null);
+  assert.equal(validateQueries([{ subject: 'device', attributes: ['status'], device_scope: { scope: 'bound', names: 123 } }]), null);
+
+  const modelJson = JSON.stringify({
+    intent: 'query',
+    queries: [{ subject: 'device', ref: { kind: 'current' }, attributes: ['status', 'battery', 'current_task'], device_scope: { scope: 'bound', names: ['一号狗'] } }]
+  });
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ choices: [{ message: { content: modelJson } }] }));
+  const run = createAgent(catalog, createInterpreter(catalog, { MODEL_BASE_URL: 'https://test.invalid', MODEL_NAME: 'mock' }));
+  const reply = await run({
+    session: { deviceId: 'dog-001', draft: {}, tasks: [] }, text: '查看设备状态', history: [],
+    tools: { deviceStatus: async () => ({ state: 'charging', battery: 73, current_task: null, pending_tasks: [] }) }
+  });
+  assert.equal(reply.fallback, undefined);
+  assert.match(reply.text, /一号狗：正在充电；电量 73%/);
+});
+
+test('offline multi-attribute device queries merge duplicate unavailable notices per device', async () => {
+  const fetchedAt = '2026-11-24T08:12:24.959Z';
+  const now = Date.parse('2026-11-24T08:35:27.466Z');
+  const offlineSnapshot = {
+    device_id: 'dog-001', reachable: false, freshness: 'last_known', fetched_at: new Date(now).toISOString(),
+    state: { kind: 'not_provided' }, battery: { kind: 'not_provided' }, current_task: { kind: 'not_provided' },
+    pending_tasks: { kind: 'not_provided' }, position: { kind: 'not_provided' },
+    lastKnown: { device_id: 'dog-001', reachable: true, freshness: 'live', fetched_at: fetchedAt, state: { kind: 'known', value: 'charging' } }
+  };
+  const single = await readQueries([{ subject: 'device', ref: { kind: 'current' }, attributes: ['status', 'battery', 'current_task'] }], {
+    session: { deviceId: 'dog-001' }, catalog, now, tools: { readDeviceSnapshot: async () => offlineSnapshot }
+  });
+  assert.equal(single.queryResults[0].status, 'device_unavailable');
+  assert.equal(single.text, '一号狗：状态、电量、当前任务未确认（未取得回执）。暂时无法联系设备，无法确认当前状态。最后一次确认于 16:12：正在充电（可能不是最新）。');
+  assert.equal(single.text.match(/暂时无法联系设备/g).length, 1);
+
+  const mixed = await readQueries([{ subject: 'device', ref: { kind: 'none' }, attributes: ['status', 'battery'], device_scope: { scope: 'all' } }], {
+    session: { deviceId: 'dog-001' }, catalog, now, tools: {
+      readDeviceSnapshot: async id => id === 'dog-001' ? offlineSnapshot : {
+        device_id: 'dog-002', reachable: true, freshness: 'live', fetched_at: new Date(now).toISOString(),
+        state: { kind: 'known', value: 'idle' }, battery: { kind: 'known', value: 72 },
+        current_task: { kind: 'absent' }, pending_tasks: { kind: 'absent' }, position: { kind: 'not_provided' }, invalid: []
+      }
+    }
+  });
+  assert.equal(mixed.text, '设备：一号狗：状态、电量未确认（未取得回执）。暂时无法联系设备，无法确认当前状态。最后一次确认于 16:12：正在充电（可能不是最新）\n二号狗：空闲；电量 72%。');
+  assert.equal(mixed.text.match(/暂时无法联系设备/g).length, 1);
+});

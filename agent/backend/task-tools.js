@@ -1,4 +1,5 @@
 import { DeviceError } from './device.js';
+import { normalizeTaskStatus } from '../core/task-state.js';
 
 const taskStatuses = new Set(['queued', 'accepted', 'running', 'completed', 'canceled', 'failed']);
 const terminalStatuses = new Set(['completed', 'canceled', 'failed']);
@@ -15,7 +16,7 @@ export function taskTools(session, request, store, deviceId = session.deviceId) 
         }
         throw error;
       }
-      const status = result.status === 'cancelled' ? 'canceled' : result.status;
+      const status = normalizeTaskStatus(result.status);
       const reason = typeof result.reason === 'string' ? result.reason : status === 'canceled' ? cause : undefined;
       if (['accepted', 'pending', 'canceling', 'cancelling'].includes(status)) {
         await store.observeTask(deviceId, taskId, { cancelState: 'pending', reason });
@@ -48,8 +49,8 @@ export function taskTools(session, request, store, deviceId = session.deviceId) 
         session.phase = 'draft';
         if ((session.draftVersion ?? 0) === draftVersion) {
           session.draft = {};
-          delete session.taskDraft;
-          delete session.draftDeviceId;
+          session.taskDraft = null;
+          session.draftDeviceId = null;
           session.draftSources = {};
           session.draftVersion = draftVersion + 1;
           session.clarification = null;

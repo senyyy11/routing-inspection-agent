@@ -275,12 +275,21 @@ export function scheduleWorker(store, device, clock = () => new Date(), loadCata
       else await reconcile(db, rule, run, clock());
     }
   }
+  let lastCleanupAt = 0;
+  async function cleanupExpired(now) {
+    if (+now - lastCleanupAt < 24 * 60 * 60 * 1000) return;
+    lastCleanupAt = +now;
+    await store.pool.query("DELETE FROM inspection_schedule_proposals WHERE expires_at < $1::timestamptz - interval '1 day'", [now]).catch(() => {});
+    await store.pool.query("DELETE FROM inspection_requests WHERE updated_at < $1::timestamptz - interval '30 days' AND record->>'state' NOT IN ('pending','queued')", [now]).catch(() => {});
+  }
   return {
     async tick() {
+      const now = clock();
       const { rows } = await store.pool.query(`SELECT id FROM inspection_schedules s
         WHERE state IN ('active','updating') OR EXISTS (SELECT 1 FROM inspection_schedule_runs r
-          WHERE r.schedule_id=s.id AND r.state IN ('dispatched','running','cancel_pending','unknown') AND r.next_action_at<=now())`);
+          WHERE r.schedule_id=s.id AND r.state IN ('dispatched','running','cancel_pending','unknown') AND r.next_action_at<=$1)`, [now]);
       for (const { id } of rows) await store.locked(id, db => tickRule(db, id), true);
+      await cleanupExpired(now);
     },
     async onResult(deviceId, receipt) {
       if (typeof receipt?.run_id !== 'string' || !/^[a-f0-9-]{36}$/.test(receipt.run_id)) return;

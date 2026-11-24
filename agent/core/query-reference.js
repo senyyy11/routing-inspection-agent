@@ -1,6 +1,6 @@
-import { taskLabels, terminalTask } from './task-state.js';
+import { scheduleStateLabels, taskLabels, terminalTask } from './task-state.js';
 
-export const scheduleStates = { active: '已启用', updating: '待生效', paused: '已暂停', expired: '已过期', deleted: '已删除' };
+export const scheduleStates = scheduleStateLabels;
 
 export function routeDescription(route) {
   if (!route?.selectors?.length) return '巡检';

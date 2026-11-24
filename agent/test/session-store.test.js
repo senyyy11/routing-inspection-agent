@@ -33,4 +33,10 @@ test('new conversation callback keeps its original key bound to the saved ID acr
   assert.equal(store.isSelected('new-C2'), true);
   store.complete('new-C2', { state: 'failed' });
   assert.equal(store.get('saved-C2').lifecycle, 'failed');
+  assert.equal(store.hasActiveRequest(), false);
+  store.update('saved-C2', { request: { state: 'pending' } });
+  assert.equal(store.hasActiveRequest(), true);
+  store.remove('saved-C2');
+  assert.equal(store.hasActiveRequest(), false);
+  assert.equal(store.get('saved-C2').history.items.length, 0);
 });

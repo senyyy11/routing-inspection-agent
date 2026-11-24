@@ -1,7 +1,7 @@
 import { filterPoints, validateFilters } from './route-selector.js';
 import { resolveLocation } from './location-resolver.js';
 import { inspectionSkill, priorityLabel, priorityLabels } from './inspection-skill.js';
-import { taskLabels, terminalTask } from './task-state.js';
+import { normalizeTaskStatus, scheduleRunLabels, taskLabels, taskStateLabel, terminalTask } from './task-state.js';
 import { queryTime, routeDescription, scheduleStates } from './query-reference.js';
 import { currentDeviceTask, currentTaskAttributes, deviceState, deviceUnavailable, readSnapshot } from './current-device-task.js';
 import { triValue } from './device-snapshot.js';
@@ -11,8 +11,7 @@ const missing = '没有保存这项信息';
 const names = points => points.map(point => point.name ?? point).join(' → ');
 const skills = points => points.filter(point => point.skill).map(point => `${point.name}：${point.skill}`).join('；') || missing;
 const attr = (label, read) => ({ label, read });
-const scheduleRun = { ...taskLabels, dispatched: '已下发', skipped: '已跳过', cancelled: '已取消', missed: '已错过', unknown: '待核实' };
-const taskStateLabel = status => status === 'cancelled' ? taskLabels.canceled : Object.hasOwn(taskLabels, status) ? taskLabels[status] : '状态未记录';
+const scheduleRun = { ...scheduleRunLabels, dispatched: '已下发', unknown: '待核实' };
 
 function savedPriority(item) {
   const details = item.details ?? item.summary;
@@ -50,7 +49,7 @@ async function taskStatus(context) {
   const last = taskStateLabel(item.status);
   if (terminalTask(item.status)) return last;
   const result = await liveTask(context);
-  const status = result?.status === 'cancelled' ? 'canceled' : result?.status;
+  const status = normalizeTaskStatus(result?.status);
   if (!result?.unconfirmed && Object.hasOwn(taskLabels, status)) return taskLabels[status];
   if (status === 'unknown' || status === 'not_found') {
     context.trace?.('device_reconciliation_warning', { deviceId: item.deviceId, deviceTaskId: item.taskId, reason: 'historical_task_missing' });
@@ -68,13 +67,16 @@ const deviceRead = (label, read, action = 'device_status') => attr(label, async 
   const lines = await Promise.all(context.devices.map(async device => {
     if (action === 'device_status') {
       const snapshot = await readSnapshot(context, device.id);
-      return { name: device.name, ...(snapshot.reachable ? { value: await read(snapshot, context, device) }
-        : { status: 'device_unavailable', as_of: snapshot.lastKnown?.fetched_at, value: `${label}未确认（未取得回执）。${deviceUnavailable(snapshot, context)}` }) };
+      if (snapshot.reachable) return { id: device.id, name: device.name, value: await read(snapshot, context, device) };
+      const detail = deviceUnavailable(snapshot, context);
+      return { id: device.id, name: device.name, status: 'device_unavailable', as_of: snapshot.lastKnown?.fetched_at,
+        unavailable: { label, detail }, value: `${label}未确认（未取得回执）。${detail}` };
     }
-    try { return { name: device.name, value: read(await context.once(`${action}:${device.id}`, () => context.tools.deviceAlarms(device.id))) }; }
-    catch { return { name: device.name, status: 'device_unavailable', value: `${label}未确认（未取得回执）` }; }
+    try { return { id: device.id, name: device.name, value: read(await context.once(`${action}:${device.id}`, () => context.tools.deviceAlarms(device.id))) }; }
+    catch { return { id: device.id, name: device.name, status: 'device_unavailable', value: `${label}未确认（未取得回执）` }; }
   }));
   return { status: lines.some(line => line.status) ? 'device_unavailable' : 'ok', ...(lines.length === 1 && lines[0].as_of && { as_of: lines[0].as_of }),
+    ...(action === 'device_status' && { deviceLines: lines }),
     value: lines.length === 1 ? lines[0].value : lines.map(line => `${line.name}：${line.value}`).join('\n') || '没有已配置的设备' };
 });
 
@@ -204,6 +206,18 @@ export const queryRegistry = {
   } },
   capability: { label: '我可以', attributes: {
     skills: attr('', c => Object.values(c.catalog.skills ?? { inspection: inspectionSkill }).map(skill => skill.name).join('、'))
+  } },
+  session: { label: '当前会话', attributes: {
+    scope_area: attr('当前选定区域', c => {
+      const area = c.uiScopeArea || null;
+      if (area) return `${area}（用于限定点位名称解析）`;
+      const regions = [...new Set(c.catalog.points.map(point => point.region ?? point.area))].filter(Boolean);
+      return `未限定（不限区域${regions.length ? `；可选区域：${regions.join('、')}` : ''}）`;
+    }),
+    target_device: attr('当前目标设备', c => {
+      const id = c.session.taskDraft?.slots.target_device.value?.id ?? c.session.draftDeviceId ?? c.session.deviceId;
+      return c.catalog.devices.find(device => device.id === id)?.name ?? '未指定';
+    })
   } }
 };
 

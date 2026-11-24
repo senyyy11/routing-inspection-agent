@@ -1,4 +1,5 @@
 import { resolveDeviceScope } from './device-scope.js';
+import { availablePoints } from './location-resolver.js';
 import { expandRoute, migrateRoute, routeForExecution } from './route-selector.js';
 import { inspectionSkill, priorities, priorityLabel } from './inspection-skill.js';
 
@@ -8,6 +9,12 @@ const filled = (value, source, turn_id) => ({ state: 'filled', value, source, fi
 const deviceValue = device => ({ id: device.id, name: device.name });
 
 export const changeSlots = ['route', 'execute_at', 'target_device', 'priority'];
+export const slotFields = {
+  route: ['route', 'route_edit', 'points'],
+  execute_at: ['execute_at', 'timing', 'startAt'],
+  target_device: ['target_device', 'device'],
+  priority: ['priority']
+};
 
 export function draftValues(session) {
   const draft = session.taskDraft;
@@ -134,10 +141,72 @@ export function draftPrompt(session, catalog) {
     : slot === 'route' ? [action('默认路线', { selectors: [{ mode: 'default_route' }] }),
       action('选择区域', { editor: 'area' }), action('指定点位', { editor: 'points' })]
       : slot === 'execute_at' ? [action('立即执行', 'immediate'), action('指定时间', { editor: 'time' })] : [];
-  const questions = { recurrence: session.scheduleQuestion ?? '请说明重复执行时间和规则有效期。', target_device: '要下发给哪台设备？', route: `${device?.name ?? '本次任务'}的巡检路线：`, execute_at: '什么时候执行？', skill: '要执行哪种技能？' };
-  const recorded = [device?.name, draft.slots.skill.state === 'filled' && '巡检'].filter(Boolean).join(' · ');
-  return { text: `${recorded ? `已记录：${recorded}。` : ''}${slot ? `还需要：${names[slot]}。${questions[slot]}` : '请核对巡检任务。'}`,
-    ...(slot && { clarification: questions[slot] }), slotOptions: options };
+  const questions = {
+    recurrence: session.scheduleQuestion ?? '请说明重复执行时间和规则有效期。',
+    target_device: '要下发给哪台设备？',
+    route: device?.name ? `请为${device.name}选择巡检路线。` : '请选择巡检路线。',
+    execute_at: '什么时候执行？',
+    skill: '要执行哪种技能？'
+  };
+  const text = slot ? questions[slot] : '请核对巡检任务。';
+  return { text, ...(slot && { clarification: text }), slotOptions: options };
+}
+
+export function errorPrompt(session, errors, catalog, { prefix = '', locationChoice, scopeOptions } = {}) {
+  const draft = ensureTaskDraft(session, catalog);
+  const error = errors[0];
+  const device = draft?.slots.target_device.value;
+  const deviceId = device?.id ?? session.deviceId;
+  const deviceName = device?.name ?? '当前设备';
+  const lines = [errors.map(item => item.text).join(' ')];
+  const routeOption = (label, value) => ({
+    label,
+    action: { type: 'draft_slot', draft_id: draft.draft_id, target_device: device?.id ?? null, slot: 'route', value }
+  });
+  let slotOptions = [];
+  if (error?.code === 'POINT_DETECTION' && draft && error.mismatches?.length) {
+    const { mismatches, candidatePoints = [] } = error;
+    const targetNames = candidatePoints.map(point => point.name);
+    if (mismatches.length === 1) {
+      const [item] = mismatches;
+      const alternatives = Object.hasOwn(catalog.detections, item.requestedId)
+        ? availablePoints(catalog.points, { deviceId }).filter(point => point.detection === item.requestedId) : [];
+      const reqLabel = /检测$|报警$/u.test(item.requestedLabel) ? item.requestedLabel : `${item.requestedLabel}检测`;
+      lines.push(alternatives.length
+        ? `你可以改为在${item.name}查${item.supportedLabel}，或改去支持${reqLabel}的点位（${alternatives.map(p => p.name).join('、')}），也可以为${deviceName}重新选择巡检路线。`
+        : `当前点位暂不支持${reqLabel}。你可以改为在${item.name}查${item.supportedLabel}，或为${deviceName}重新选择巡检路线。`);
+      if (targetNames.length) {
+        slotOptions.push(routeOption(`改查${item.name}${item.supportedLabel}`,
+          { selectors: [{ mode: 'explicit', order: 'as_given', points: targetNames }] }));
+      }
+      if (alternatives.length) {
+        slotOptions.push(routeOption(`改去支持${item.requestedLabel}的点位`,
+          { selectors: [{ mode: 'all', filters: { detection: [item.requestedId] } }] }));
+      }
+    } else {
+      lines.push(`你可以按各点位支持的检测项继续巡检，或为${deviceName}重新选择巡检路线。`);
+      if (targetNames.length) {
+        slotOptions.push(routeOption('按各点默认能力巡检',
+          { selectors: [{ mode: 'explicit', order: 'as_given', points: targetNames }] }));
+      }
+    }
+    slotOptions.push(
+      routeOption('默认路线', { selectors: [{ mode: 'default_route' }] }),
+      routeOption('选择区域', { editor: 'area' })
+    );
+  } else if (!locationChoice && !scopeOptions?.length && draft?.missing.length) {
+    const fallback = draftPrompt(session, catalog);
+    slotOptions = fallback.slotOptions ?? [];
+    if (error?.code !== 'INVALID_ROUTE' && fallback.text && !lines[0].includes(fallback.text)) {
+      lines.push(fallback.text);
+    }
+  }
+  if (prefix) lines.push(prefix.trim());
+  return {
+    text: lines.join('\n'),
+    clarification: lines[0],
+    ...(slotOptions.length && { slotOptions })
+  };
 }
 
 export function mergeTaskDraft(session, input, catalog, { focus, messageId, uiScopeArea, validateRoute } = {}) {
@@ -200,16 +269,22 @@ export function mergeTaskDraft(session, input, catalog, { focus, messageId, uiSc
     if (Number.isSafeInteger(count) && count >= 1 && count <= 20) session.draft.count = count;
     else errors.push({ code: 'INVALID_COUNT', text: '巡检次数需为 1 到 20 的整数。' });
   }
-  if (input.detection != null || params.detection != null) {
-    const detection = input.detection ?? params.detection;
-    if (typeof detection === 'string' && detection.length <= 100) session.draft.detection = detection;
-    else errors.push({ code: 'INVALID_DETECTION', text: '请说明需要的检测项目。' });
+  const hasDetection = Object.hasOwn(input, 'detection') || Object.hasOwn(params, 'detection');
+  const rawDetection = hasDetection ? (Object.hasOwn(input, 'detection') ? input.detection : params.detection) : undefined;
+  let detectionValid = true;
+  if (hasDetection && rawDetection !== null && (typeof rawDetection !== 'string' || !rawDetection.trim() || rawDetection.length > 100)) {
+    detectionValid = false;
+    errors.push({ code: 'INVALID_DETECTION', text: '请说明需要的检测项目。' });
   }
   const routeUpdate = Object.hasOwn(input, 'route') || Object.hasOwn(input, 'points') || input.routeState?.origin === 'edited';
+  const hadRoute = draft.slots.route.state === 'filled';
+  const replacingRoute = routeUpdate && hadRoute && input.routeState?.origin !== 'edited';
+  const effectiveDetection = hasDetection && detectionValid ? (rawDetection?.trim() || undefined)
+    : replacingRoute ? undefined : session.draft.detection;
   let routeFailure;
   if (routeUpdate) {
     const change = migrateRoute(input);
-    const candidate = { ...session.draft, ...change, route: change.route, routeState: input.routeState, routeBindings: change.routeBindings,
+    const candidate = { ...session.draft, ...change, detection: effectiveDetection, route: change.route, routeState: input.routeState, routeBindings: change.routeBindings,
       routeScopeArea: uiScopeArea ?? change.routeScopeArea, timing: 'immediate', recurrence: undefined };
     const checked = validateRoute?.(candidate, draft.slots.target_device.value?.id ?? session.deviceId);
     if (!change.route || checked?.routeError) {
@@ -223,12 +298,28 @@ export function mergeTaskDraft(session, input, catalog, { focus, messageId, uiSc
       const unchanged = JSON.stringify(last?.materialized_points) === JSON.stringify(materialized);
       if (!unchanged) put('route', input.routeState ?? { declared: change.route, materialized_points: materialized ?? [],
         origin: 'declared', version: (last?.version ?? 0) + 1, ...(last && { previous_points: last.materialized_points }) });
+      if (effectiveDetection) session.draft.detection = effectiveDetection;
+      else delete session.draft.detection;
       session.draft.routeBindings = checked?.draft?.routeBindings ?? change.routeBindings;
       session.draft.routeScopeArea = candidate.routeScopeArea;
       delete session.draft.invalidRoute;
     }
+  } else if (hasDetection && detectionValid) {
+    if (hadRoute && validateRoute) {
+      const checked = validateRoute({ ...session.draft, route: draft.slots.route.value.declared,
+        routeState: draft.slots.route.value, detection: effectiveDetection, timing: 'immediate' }, draft.slots.target_device.value?.id ?? session.deviceId);
+      if (checked?.routeError) {
+        routeFailure = checked;
+        errors.push({ ...checked.routeError, text: checked.text });
+      } else if (effectiveDetection) session.draft.detection = effectiveDetection;
+      else delete session.draft.detection;
+    } else if (effectiveDetection) {
+      session.draft.detection = effectiveDetection;
+    } else {
+      delete session.draft.detection;
+    }
   }
-  if (!routeUpdate && draft.slots.route.state === 'filled' && selection && validateRoute) {
+  if (!routeUpdate && draft.slots.route.state === 'filled' && selection && !selection.error && validateRoute) {
     const checked = validateRoute({ ...session.draft, route: draft.slots.route.value.declared,
       routeState: draft.slots.route.value, timing: 'immediate' }, draft.slots.target_device.value?.id);
     if (checked?.routeError) {

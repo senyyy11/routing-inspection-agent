@@ -54,10 +54,13 @@ export async function scheduleAudit(client, id, event, detail = {}, runId = null
     [id, runId, event, detail]);
 }
 
-export async function openScheduleStore(connectionString) {
-  const pool = new pg.Pool({ connectionString, max: 5, connectionTimeoutMillis: 5000, statement_timeout: 10000 });
-  pool.on('error', error => console.error('Schedule database:', error.code ?? error.name));
-  const migration = await pool.connect().catch(async error => { await pool.end(); throw error; });
+export async function openScheduleStore(connectionOrPool) {
+  const ownsPool = typeof connectionOrPool === 'string';
+  const pool = ownsPool
+    ? new pg.Pool({ connectionString: connectionOrPool, max: 5, connectionTimeoutMillis: 5000, statement_timeout: 10000 })
+    : connectionOrPool;
+  if (ownsPool) pool.on('error', error => console.error('Schedule database:', error.code ?? error.name));
+  const migration = await pool.connect().catch(async error => { if (ownsPool) await pool.end(); throw error; });
   try {
     await transaction(migration, async () => {
       await migration.query('SELECT pg_advisory_xact_lock(4317001)');
@@ -65,7 +68,7 @@ export async function openScheduleStore(connectionString) {
     });
   } catch (error) {
     migration.release(true);
-    await pool.end();
+    if (ownsPool) await pool.end();
     throw error;
   }
   migration.release();
@@ -86,5 +89,5 @@ export async function openScheduleStore(connectionString) {
       client.release(broken);
     }
   }
-  return { pool, locked, close: () => pool.end() };
+  return { pool, locked, close: () => ownsPool ? pool.end() : Promise.resolve() };
 }

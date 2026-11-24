@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -45,8 +46,13 @@ export function createHttpServer(conversations, isReady, schedules) {
     const streaming = req.headers.accept?.split(',').some(value => /^text\/event-stream(?:\s*;|\s*$)/i.test(value.trim())
       && !/;\s*q\s*=\s*0(?:\.0*)?(?:\s*;|\s*$)/i.test(value));
     const events = conversationEvents(res, streaming);
-    function send(status, type, data) {
-      res.writeHead(status, { 'Content-Type': type + '; charset=utf-8' });
+    function send(status, type, data, extraHeaders = {}) {
+      res.writeHead(status, {
+        'Content-Type': type + '; charset=utf-8',
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
+        ...extraHeaders
+      });
       res.end(data);
     }
     const json = (status, data) => send(status, 'application/json', JSON.stringify(data));
@@ -93,10 +99,20 @@ export function createHttpServer(conversations, isReady, schedules) {
         return send(200, type, await readFile(new URL(file, import.meta.url)));
       }
       if (req.method === 'GET' && pathname === '/chat.js') {
-        browserBundle ??= build({ entryPoints: [entry], bundle: true, write: false, jsx: 'automatic', minify: true })
-          .catch(error => { browserBundle = undefined; throw error; });
-        const { outputFiles } = await browserBundle;
-        return send(200, 'text/javascript', outputFiles[0].contents);
+        const buildBundle = () => build({ entryPoints: [entry], bundle: true, write: false, jsx: 'automatic',
+          minify: process.env.DEV_REBUILD_UI !== '1', ...(process.env.DEV_REBUILD_UI === '1' && { sourcemap: 'inline' }) })
+          .then(({ outputFiles }) => {
+            const contents = outputFiles[0].contents;
+            const etag = '"' + createHash('sha256').update(contents).digest('hex').slice(0, 16) + '"';
+            return { contents, etag };
+          });
+        const built = process.env.DEV_REBUILD_UI === '1' ? await buildBundle()
+          : await (browserBundle ??= buildBundle().catch(error => { browserBundle = undefined; throw error; }));
+        if (req.headers['if-none-match'] === built.etag) {
+          res.writeHead(304, { ETag: built.etag, 'Cache-Control': 'no-cache' });
+          return res.end();
+        }
+        return send(200, 'text/javascript', built.contents, { ETag: built.etag, 'Cache-Control': 'no-cache' });
       }
       if (pathname === '/api/tasks' && req.method === 'GET') {
         return json(200, await conversations.tasks(searchParams.get('deviceId'), searchParams.get('offset')));
@@ -105,7 +121,8 @@ export function createHttpServer(conversations, isReady, schedules) {
         return json(200, await conversations.deviceOverview(searchParams.get('deviceId')));
       }
       if (pathname === '/api/chats') {
-        if (req.method === 'GET') return json(200, await conversations.list(searchParams.get('archived') === '1'));
+        if (req.method === 'GET') return json(200, await conversations.list(searchParams.get('archived') === '1',
+          { includeCatalog: searchParams.get('chatsOnly') !== '1' }));
         if (req.method === 'POST') return json(201, await conversations.create((await readBody(req)).deviceId));
       }
       const archiveId = pathname.match(/^\/api\/chats\/([a-f\d-]+)\/archive$/)?.[1];

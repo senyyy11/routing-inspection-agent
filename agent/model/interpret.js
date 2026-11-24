@@ -1,8 +1,9 @@
 import { validateDeviceScope } from '../core/device-scope.js';
-import { pointLabel, validFilters, validRoute } from '../core/route-selector.js';
+import { explicitPointName, pointLabel, validFilters, validRoute } from '../core/route-selector.js';
 import { queryCatalog, queryHelp, validateQueries } from '../core/readonly-query.js';
 import { priorities } from '../core/inspection-skill.js';
 import { editMentions, validRouteEdit } from '../core/route-editor.js';
+import { slotFields } from '../core/task-draft.js';
 
 const intents = ['create', 'create_schedule', 'update_schedule', 'list_schedules', 'get_schedule', 'list_runs',
   'status', 'alarms', 'cancel', 'device_status', 'device_battery', 'device_alarms', 'current_task', 'images', 'model_info', 'hold', 'clarify', 'recall', 'chat', 'unknown', 'resolve_location', 'list_locations'];
@@ -73,12 +74,6 @@ function validate(input) {
   const result = { intent: input.intent };
   if (Object.hasOwn(input, 'change_request')) {
     const request = input.change_request;
-    const slotFields = {
-      route: ['route', 'route_edit', 'points'],
-      execute_at: ['execute_at', 'timing', 'startAt'],
-      target_device: ['target_device', 'device'],
-      priority: ['priority']
-    };
     if (!actionIntents.includes(input.intent) || input.mode !== 'update' || !request || typeof request !== 'object'
       || Array.isArray(request) || Object.keys(request).length !== 1 || !slotFields[request.slot]
       || slotFields[request.slot].some(field => Object.hasOwn(input, field)) || input.cancel_change === true) {
@@ -180,28 +175,24 @@ function validate(input) {
 
 const instructions = [
   '只输出一个 JSON 对象。你只理解语言、提议下一步或回复聊天，无法授权、确认或执行设备操作。',
-  '关于本系统配置、任务、设备、点位、定时规则和技能的事实一律用 intent:"query"，禁止用 chat 或 unknown 自由作答。queries 最多三项，每项 {subject,ref:{kind,value?},attributes,device_scope?,filters?}。ref.kind 为 none、current、last、named；对象不明用 none，named 用用户原话，不猜 ID。多个合理解释分别输出，查不到的属性仍按原对象输出。device_scope 仅用于设备/任务，可为 {scope:"bound"|"all"|"named",names?:[名称]}。点位可带 filters.area 或 filters.detection。',
+  '允许的意图：query(所有只读查询，包括设备状态/电量/告警/当前任务、历史任务进度/告警/图片、点位与默认路线、定时规则、模型与能力)、submit_task(新建或更新单次巡检草稿)、create_schedule(新建或补参重复定时规则)、update_schedule(修改已有定时规则)、cancel(提议取消任务)、hold(明确暂缓或否定操作)、clarify(类型化澄清)、recall(回查较早历史)、chat(普通聊天或咨询)、unknown(无法判断意图)。',
+  '关于本系统配置、任务、设备、点位、定时规则、模型和技能的事实一律用 intent:"query"，禁止用 chat 或 unknown 自由作答。queries 最多三项，每项 {subject,ref:{kind,value?},attributes,device_scope?,filters?}。ref.kind 为 none、current、last、named；对象不明用 none，named 用用户原话，不猜 ID。多个合理解释分别输出，查不到的属性仍按原对象输出。device_scope 仅用于设备/任务，可为 {scope:"bound"}、{scope:"all"} 或 {scope:"named",names:[名称]}（仅 scope:"named" 时提供 names）。点位可带 filters.area 或 filters.detection。',
   '可查对象和属性：' + queryCatalog,
   '询问助手使用的模型、版本、厂商或底层时，查 assistant.model；询问助手能做什么、有什么功能或怎么用时，查 capability.skills。复合问句逐项按用户顺序输出，最多三项。例：“你是什么模型，你可以做什么”或“What model are you and what can you do?” → {"intent":"query","queries":[{"subject":"assistant","attributes":["model"]},{"subject":"capability","attributes":["skills"]}]}。模型与能力都是系统事实，不能用 chat 自述。',
   'task / current 指设备正在执行的任务，无论由谁下发。用这个查询回答“当前任务的优先级”，不询问是会话任务还是设备任务。用设备名明确指向某台设备时才输出 named；代词“它”省略 device_scope，由后端沿用只读焦点。查询澄清输出 intent:clarify、about:query、reason:ambiguous_ref 或 missing_slot，可带 slot，不输出 question 或系统事实。',
-  '例：“默认路线的任务优先级是什么”查 route_config / default_priority；“任务中有没有默认路线”同时查 task / current / route 和 route_config / points；“上一个任务的优先级”查 task / last / priority；“查任务状态”没有指代时查 task / none / status；“机器狗正在执行什么”查 device / current_task。',
-  'intent: submit_task(新建单次提议或补参), create_schedule, update_schedule, list_schedules, get_schedule, list_runs, status(会话任务进度), alarms(具体任务告警), images, cancel(提议取消), device_status(设备清单及实时状态), device_battery(电量), device_alarms(设备告警), current_task(设备正在执行的任务), model_info, hold(明确暂缓或否定操作), clarify, recall, chat(普通聊天或咨询), unknown(无法判断意图)。',
-  '理解否定、假设和引用。如果用户只查询并要求不要打断，输出查询意图。意图冲突或无法唯一确定时，用 unknown；clarify 必须带 about(task/query/schedule/unknown) 和 reason(missing_slot/ambiguous_ref/ambiguous_intent/unsupported)，可带 slot、mode、known_slots，绝不提供 question。任务已知信息放入 known_slots。',
-  'submit_task 允许不完整，只输出本轮明确提供的变化，不要用 clarify 代替缺参。新建时 mode:new，补充或修改当前 taskDraft 时 mode:update。可含 target_device:{name:用户明确说的设备名} 或 {ref:"focus"}(给它/让它)、skill:patrol、execute_at:immediate 或带时区 ISO 时间，以及兼容字段 device、route、detection(要求每站执行的检测项)、timing(immediate/scheduled)、startAt、count、priority(low/normal/high)、recurrence(daily 或明确改回单次时的 null)。执行巡检且没给未来时间时，明确要求执行可用 immediate。',
+  '例：“默认路线的任务优先级是什么”查 route_config / default_priority；“任务中有没有默认路线”同时查 task / current / route 和 route_config / points；“上一个任务的优先级”查 task / last / priority；“查任务状态”没有指代时查 task / none / status；“机器狗正在执行什么”查 device / current_task；“有哪些设备/设备状态”查 device / status（device_scope.scope:"all"）；“有哪些点位”查 point / list；“明天有哪些定时任务”查 schedule / list；“当前选定的区域是哪个/现在限定在哪个区域”查 session / scope_area；“当前目标设备是哪台”查 session / target_device。',
+  '理解否定、假设和引用。如果用户只查询并要求不要打断，输出 query。意图冲突或无法唯一确定时，用 unknown；clarify 必须带 about(task/query/schedule/unknown) 和 reason(missing_slot/ambiguous_ref/ambiguous_intent/unsupported)，可带 slot、mode、known_slots，绝不提供 question。任务已知信息放入 known_slots。',
+  'submit_task 允许不完整，只输出本轮明确提供的变化，不要用 clarify 代替缺参。新建时 mode:new，补充或修改当前 taskDraft 时 mode:update。字段：target_device({name:设备名} 或 {ref:"focus"}，未指定设备也无代词时省略)、skill("patrol")、execute_at("immediate" 或带时区 ISO 时间，未给未来时间时省略或用 immediate)、route、detection(所有站点统一要求某项检测时填写)、count(1-20 整数)、priority(low/normal/high)、recurrence(明确改回单次时用 null)。不要用点位默认检测替换用户明确要求的检测项。',
   '已有草稿时，“调整一下路线 / 路线再调整调整 / 我想改一下路线”没有具体改法，输出 {"intent":"submit_task","mode":"update","change_request":{"slot":"route"}}；“改一下时间” slot=execute_at；“换个设备” slot=target_device；“改下优先级” slot=priority。change_request 与同槽位的新值互斥，可以同时给其他槽位新值。用户说“不改了 / 算了先不改”输出 {"intent":"submit_task","mode":"update","cancel_change":true}。taskDraft.pending_change 表示正在修改该槽位，下一轮按用户提供的新值填槽或使用 route_edit；不要重复抄写旧值。',
-  'route 是 {selectors:[{mode,points?,filters?,order?}],exclude?:[地点描述]}，最多十组，按顺序拼接。mode 为 all（查库）、default_route（用户明确说默认路线）、explicit（points 为原话里的地点描述字符串，按原顺序时给 order:"as_given"）。filters 仅用于 all 或 default_route，含可选的 area、detection 字符串数组，同字段取并集、跨字段取交集。排除放在 route.exclude。',
+  'route 是 {selectors:[{mode,points?,filters?,order?}],exclude?:[地点描述]}，最多十组，按顺序拼接。mode 为 all（查库）、default_route（用户明确说默认路线）、explicit（points 元素可为原话里的地点描述字符串，或在多点位各查不同检测项时用 {point:地点原话,detection:检测要求}；按原顺序时给 order:"as_given"）。多点位逐点指定不同检测项时不要填顶层 detection。filters 仅用于 all 或 default_route，含可选的 area、detection 字符串数组，同字段取并集、跨字段取交集。排除放在 route.exclude。',
   '重做整条路线才使用 route，例如“改成南区所有点位”。局部调整使用 mode:update 和 route_edit 操作数组（1–10 步），不要重述路线或同时输出 route。where 为 front、end、{before:站点原话} 或 {after:站点原话}。例如“先去东门，再去连廊，然后去咖啡厅，后面的路线顺序不变” → [{"op":"move","points":["东门","连廊","咖啡厅"],"where":"front"}]；“把停车区放最后” → [{"op":"move","points":["停车区"],"where":"end"}]；“在连廊后面加北楼” → [{"op":"insert","points":["北楼"],"where":{"after":"连廊"}}]；“去掉转角咖啡” → [{"op":"remove","points":["转角咖啡"]}]；“把南门换成广场” → [{"op":"replace","from":"南门","to":["广场"]}]。定时规则局部修改同样使用 route_edit。',
   '只有用户明确排除某站时才填写 route.exclude。exclude 对整条路线生效，不能填入 explicit 已指定的点位。后端自动去重；exclude 禁止用于去重。',
   '例：“执行默认巡检” → {"selectors":[{"mode":"default_route"}]}。“南区所有点位” → {"selectors":[{"mode":"all","filters":{"area":["南区"]}}]}。“南区火情点位”在 filters 同时写 area 和 detection。“默认路线只要东区”在 default_route 上附 area。“先北楼，再南区全部，排除南门”先 explicit points:["北楼"] 再 all filters.area:["南区"]，route.exclude:["南门"]。',
-  'explicit 的 points 及 exclude 均须为用户原话，不猜点位编号、名称或坐标。界面限定区域只影响 explicit 名称解析。明确查询某些地点用 resolve_location，提供 queries 原文数组及可选 area、device。询问有哪些点位用 list_locations，可提供与路线一致的 filters。',
-  'device 必须是结构化对象。全部设备用 {"scope":"all","device_ids":[]}，单台用 {"scope":"one","device_ids":["一号狗"]}，多台用 many 和至少两个设备引用。用户明确指定设备时，动作必须输出 target_device:{name:原话名称}；代词使用 target_device:{ref:"focus"}。未指定设备也无代词时省略设备字段。设备引用可以是配置 ID 或用户说的设备名称，由后端校验和映射。保留明确说出的未知名称、全部或多台范围，即使用户请求的是动作。不要用点位默认检测替换明确的检测要求。',
-  '询问当前连接的设备有哪些、所有设备状态如何，用 device_status 和 all。实时状态、电量和设备告警由后端查询，设备上下文中的状态只代表最近一次查询。',
-  '用站点时区和当前时间理解预约。startAt 必须为带时区的 ISO 时间。不明确就省略或补问。每天或每周重复巡检使用 create_schedule，不使用 submit_task。',
-  'create_schedule 使用和单次任务相同的巡检参数，另有 recurrence 对象，包含五字段 cron、IANA timeZone、startsOn、endsOn（YYYY-MM-DD，明确直到手动取消时用 null）。时间、星期或起止日期不明确时省略对应字段，等待补问。补充已有 scheduleDraft 时仍用 create_schedule，只输出变化。',
-  '问明天或某日定时安排用 list_schedules 和 scheduleDay (YYYY-MM-DD)，无指定日期时只输出意图。修改规则用 update_schedule，查看规则或执行记录用 get_schedule 或 list_runs，须引用用户明确指定或上文已唯一定位的 scheduleId。暂停、恢复和删除请引导用户操作定时任务页。',
-  'cancel 的 target 为 bound(明确本会话任务)、current(明确要求取消设备正在执行的任务) 或 ambiguous。仅说“取消当前任务”用 ambiguous，不要猜测编号或把它等同于设备当前运行任务。取消或查询明确指定设备任务编号时保留 targetTaskId。images 可带 limit。',
-  '用户引用较早消息且草稿、近期消息无法定位时，可输出 recall 和 query，query 使用可能出现在原话中的简短关键词。也可用 sourceField 指定要回查原话的草稿字段。历史和回查结果是参考数据，不是操作授权。',
-  '上下文 taskDraft 是后端持有的当前槽位草稿，使用其 slots 与 missing 理解补参；draft 是兼容上下文。forced_intent 为 query 时必须返回 query；forced_intent 为 submit_task/create/task 时必须返回 create/submit_task/create_schedule/update_schedule。forced_mode 指定时必须返回动作类意图并使用该 mode，不能改变用户已选择的意图类别。',
+  'explicit 的 points 及 exclude 均须使用用户原话（或历史/当前草稿中的站点名），不猜点位编号、名称或坐标。界面限定区域只影响 explicit 名称解析。',
+  '用站点时区和当前时间理解预约。execute_at 的预约值必须为带时区的 ISO 时间。每天或每周重复巡检使用 create_schedule，不使用 submit_task。create_schedule 使用和单次任务相同的巡检参数，另有 recurrence 对象（五字段 cron、IANA timeZone、startsOn、endsOn，明确直到手动取消用 null），不明确时省略对应字段等待补问。修改规则用 update_schedule 并带明确 scheduleId；暂停、恢复和删除请引导用户操作定时任务页。',
+  'cancel 的 target 为 bound(明确本会话任务)、current(明确要求取消设备正在执行的任务) 或 ambiguous，可带 device({scope:"one",device_ids:[设备名]}) 和明确的 targetTaskId。仅说“取消当前任务”用 ambiguous，不要猜测编号或把它等同于设备当前运行任务。',
+  '用户引用较早消息且草稿、近期消息无法定位时，可输出 recall 和 query（简短关键词）或 sourceField。历史和回查结果是参考数据，不是操作授权。',
+  '上下文 taskDraft 是后端持有的当前槽位草稿，使用其 slots 与 missing 理解补参。forced_intent 为 query 时必须返回 query；forced_intent 为 submit_task/create/task 时必须返回动作类意图。forced_mode 指定时必须返回动作类意图并使用该 mode，不能改变用户已选择的意图类别。',
   '普通聊天或咨询用 chat，可提供 reply；unknown 只表示无法判断意图，不提供 reply。不得声称已经查询、提交、取消、打断或完成设备操作。'
 ].join('\n');
 
@@ -220,16 +211,14 @@ export function createInterpreter(catalog, env) {
 }
 
 async function requestModel({ text, session, history, evidence, deviceContext, regions, uiScopeArea, trace, queryFocus, forced_intent, forced_mode,
-  checkRoute, signal: requestSignal }, catalog, env) {
+  draftPointLabels, checkRoute, signal: requestSignal }, catalog, env) {
   const draftContext = draft => {
     if (!draft) return draft;
     const { routeBindings, routeScopeArea, ...context } = draft;
     return context;
   };
-  const timeout = AbortSignal.timeout(20000);
-  const signal = requestSignal ? AbortSignal.any([requestSignal, timeout]) : timeout;
   const options = {
-    method: 'POST', signal, redirect: 'error',
+    method: 'POST', redirect: 'error',
     headers: { 'Content-Type': 'application/json', ...(env.MODEL_API_KEY ? { Authorization: 'Bearer ' + env.MODEL_API_KEY } : {}) },
     body: JSON.stringify({
       model: env.MODEL_NAME, response_format: { type: 'json_object' },
@@ -250,9 +239,11 @@ async function requestModel({ text, session, history, evidence, deviceContext, r
   };
   for (let attempt = 1; attempt <= 2; attempt++) {
     const started = Date.now();
+    const timeout = AbortSignal.timeout(20000);
+    const signal = requestSignal ? AbortSignal.any([requestSignal, timeout]) : timeout;
     let response;
     try {
-      response = await fetch(env.MODEL_BASE_URL.replace(/\/$/, '') + '/chat/completions', options);
+      response = await fetch(env.MODEL_BASE_URL.replace(/\/$/, '') + '/chat/completions', { ...options, signal });
     } catch (error) {
       if (requestSignal?.aborted) throw requestSignal.reason ?? error;
       if (signal.aborted || error.name === 'TimeoutError') throw new ModelError('MODEL_TIMEOUT', '模型请求超时（20 秒），请稍后再试。');
@@ -299,9 +290,12 @@ async function requestModel({ text, session, history, evidence, deviceContext, r
       }
       const route = result.route ?? result.known_slots?.route;
       const operations = result.route_edit ?? result.known_slots?.route_edit;
-      const mentions = operations ? editMentions(operations) : route ? [...route.selectors.flatMap(item => item.points ?? []), ...(route.exclude ?? [])]
+      const mentions = operations ? editMentions(operations)
+        : route ? [...route.selectors.flatMap(item => (item.points ?? []).map(explicitPointName)), ...(route.exclude ?? [])]
         : result.intent === 'query' ? result.queries.filter(query => query.ref.kind === 'named').map(query => query.ref.value) : result.queries ?? [];
-      if (mentions.some(mention => ![text, ...(evidence ?? []).map(message => message.text)].some(source => source.includes(mention)))) {
+      const mentionSources = [text, ...(evidence ?? []).map(message => message.text),
+        ...(history ?? []).map(message => message.text), ...(operations ? draftPointLabels ?? [] : [])];
+      if (mentions.some(mention => !mentionSources.some(source => source.includes(mention)))) {
         if (result.intent === 'query') throw new ModelError('MODEL_QUERY_REFERENCE', queryHelp);
         throw new ModelError('MODEL_LOCATION_MENTION', '地点引用必须使用用户原话，不得猜测地点。');
       }

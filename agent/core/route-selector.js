@@ -2,7 +2,12 @@ import { availablePoints, locationOptions, resolveLocation } from './location-re
 
 const record = value => value && typeof value === 'object' && !Array.isArray(value);
 const keys = (value, allowed) => record(value) && Object.keys(value).every(key => allowed.includes(key));
-const words = value => Array.isArray(value) && value.every(item => typeof item === 'string' && item.trim() && item.length <= 100);
+const word = item => typeof item === 'string' && item.trim() && item.length <= 100;
+const words = value => Array.isArray(value) && value.every(word);
+const explicitPoint = item => word(item) || (keys(item, ['point', 'detection']) && word(item.point)
+  && (!Object.hasOwn(item, 'detection') || item.detection === undefined || word(item.detection)));
+export const explicitPointName = item => typeof item === 'string' ? item : item?.point;
+export const explicitPointDetection = item => typeof item === 'string' ? undefined : item?.detection;
 export const validFilters = value => keys(value, ['area', 'detection']) && Object.values(value).every(words);
 
 export function validRoute(route) {
@@ -11,7 +16,7 @@ export function validRoute(route) {
     && (!Object.hasOwn(route, 'exclude') || words(route.exclude)) && route.selectors.every(selector =>
       keys(selector, ['mode', 'points', 'filters', 'order']) && ['all', 'default_route', 'explicit'].includes(selector.mode)
       && (!Object.hasOwn(selector, 'order') || ['configured', 'as_given'].includes(selector.order))
-      && (selector.mode === 'explicit' ? words(selector.points) && selector.points.length > 0 : !Object.hasOwn(selector, 'points'))
+      && (selector.mode === 'explicit' ? Array.isArray(selector.points) && selector.points.length > 0 && selector.points.every(explicitPoint) : !Object.hasOwn(selector, 'points'))
       && (!Object.hasOwn(selector, 'filters') || validFilters(selector.filters)));
 }
 
@@ -97,7 +102,7 @@ export function expandRoute(route, catalog, deviceId, { scopeArea, bindings = {}
   const configOrder = new Map(catalog.points.map((point, index) => [idOf(point), index]));
   const device = catalog.devices.find(item => item.id === deviceId)?.name ?? '当前设备';
   const notices = [], groups = [], entries = [], bound = { ...bindings };
-  function named(query, key, area, exclusion = false) {
+  function named(query, key, area, exclusion = false, requestedDetection) {
     const saved = bound[key];
     const result = saved?.id ? null : resolve(query, { scope_area: area, includeUnavailable: true, thresholds: catalog.locationThresholds });
     if (result && result.status !== 'resolved') {
@@ -109,23 +114,26 @@ export function expandRoute(route, catalog, deviceId, { scopeArea, bindings = {}
       const ambiguous = result.status === 'ambiguous';
       const label = ambiguous ? `「${query}」对应多个点位，请选择` : `没有找到点位「${query}」`;
       const options = ambiguous ? candidates : locationOptions(catalog.points, { deviceId, region: area }, { query, matches: candidates });
+      if (requestedDetection && !saved?.detection) bound[key] = { ...saved, detection: requestedDetection };
       return { error: problem(ambiguous ? 'POINT_AMBIGUOUS' : 'POINT_NOT_FOUND',
         `${label}${options.length ? `。你可以选择：${options.map(p => `${p.name}（${p.region}）`).join('、')}` : ''}。`,
         { choice: { key, query: pointLabel(query), candidates: options.map(p => ({ ...p, name: pointLabel(p.name), region: pointLabel(p.region) })) } }) };
     }
     const match = result?.candidates[0];
     const id = saved?.id ?? match.point_id;
-    bound[key] = { ...saved, id, match: saved?.match ?? match?.match_by, name: byId.get(id)?.name ?? saved?.name };
+    const detection = requestedDetection ?? saved?.detection;
+    bound[key] = { ...saved, id, match: saved?.match ?? match?.match_by, name: byId.get(id)?.name ?? saved?.name,
+      ...(detection && { detection }) };
     if (exclusion) return { id };
-    return { id, key, query: pointLabel(query), match: bound[key].match, previousName: bound[key].name, detection: saved?.detection };
+    return { id, key, query: pointLabel(query), match: bound[key].match, previousName: bound[key].name, detection };
   }
   for (const [index, selector] of route.selectors.entries()) {
     const summary = pointLabel(selectorSummary(selector, catalog));
     let selected = [];
     if (selector.mode === 'explicit') {
       if (warn && Object.hasOwn(selector, 'filters')) console.warn('Ignoring filters on explicit route selector', index);
-      for (const [position, query] of selector.points.entries()) {
-        const entry = named(query, `${index}:${position}`, scopeArea);
+      for (const [position, item] of selector.points.entries()) {
+        const entry = named(explicitPointName(item), `${index}:${position}`, scopeArea, false, explicitPointDetection(item));
         if (entry.error) return { error: entry.error, bindings: bound };
         selected.push(entry);
       }

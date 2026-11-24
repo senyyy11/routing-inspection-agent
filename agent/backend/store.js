@@ -3,7 +3,7 @@ import { migrateTasks, taskStore, terminalSql } from './task-store.js';
 import { listenTaskChanges } from './task-stream.js';
 import { migratePoints, readPointCatalog } from './point-store.js';
 
-export async function openStore(connectionString) {
+export async function openStore(connectionString, { demo = true, baseCatalog } = {}) {
   const pool = new pg.Pool({
     connectionString, connectionTimeoutMillis: 5000, statement_timeout: 10000,
     lock_timeout: 3000, query_timeout: 15000
@@ -12,6 +12,15 @@ export async function openStore(connectionString) {
   try {
     await transaction(async db => {
       await db.query('SELECT pg_advisory_xact_lock(93147712)');
+      const { rows: [existing] } = await db.query("SELECT to_regclass('inspection_chats') IS NOT NULL AS legacy");
+      await db.query(`CREATE TABLE IF NOT EXISTS inspection_runtime (
+        singleton boolean PRIMARY KEY CHECK (singleton), environment text NOT NULL CHECK (environment IN ('demo','live'))
+      )`);
+      const environment = demo ? 'demo' : 'live';
+      await db.query('INSERT INTO inspection_runtime VALUES (true,$1) ON CONFLICT DO NOTHING',
+        [existing.legacy ? 'demo' : environment]);
+      const { rows: [owner] } = await db.query('SELECT environment FROM inspection_runtime WHERE singleton');
+      if (owner.environment !== environment) throw new Error('数据库环境不匹配。请为正式网关和本地模拟分别配置独立 PostgreSQL 数据库。');
       await db.query(`
       CREATE TABLE IF NOT EXISTS inspection_chats (
         id text PRIMARY KEY, device_id text NOT NULL, state jsonb NOT NULL,
@@ -46,7 +55,7 @@ export async function openStore(connectionString) {
       CREATE INDEX IF NOT EXISTS inspection_requests_latest ON inspection_requests(chat_id,updated_at DESC);
       `);
       await migrateTasks(db);
-      await migratePoints(db);
+      await migratePoints(db, demo);
     });
   } catch (error) {
     await pool.end();
@@ -103,7 +112,8 @@ export async function openStore(connectionString) {
 
   return {
     ...tasks,
-    pointCatalog: () => readPointCatalog(pool),
+    pool,
+    pointCatalog: () => readPointCatalog(pool, baseCatalog),
     subscribeTasks: listener.subscribe,
     ping: () => pool.query('SELECT 1'),
     async close() { await listener.close(); await pool.end(); },
@@ -113,7 +123,7 @@ export async function openStore(connectionString) {
     async save(session) {
       await pool.query('UPDATE inspection_chats SET state=$2 WHERE id=$1', [session.id, session]);
     },
-    async claimConfirmation(session, proposalId, apply) {
+    async claimConfirmation(session, proposalId, apply, turn) {
       return transaction(async connection => {
         await connection.query('SELECT id FROM inspection_chats WHERE id=$1 FOR UPDATE', [session.id]);
         const { rowCount } = await connection.query(
@@ -130,6 +140,17 @@ export async function openStore(connectionString) {
         if (rowCount !== 1) return false;
         if (apply) await apply(connection);
         await writeOperation(connection, session);
+        if (turn) {
+          const { rows } = await connection.query(
+            `INSERT INTO inspection_chat_messages(chat_id,role,body,turn_id) VALUES ($1,'user',$2,$3)
+             ON CONFLICT (chat_id, turn_id, role) WHERE turn_id IS NOT NULL DO NOTHING RETURNING id`,
+            [session.id, { text: turn.text, ...(turn.action && { action: turn.action }),
+              ...(turn.uiScopeArea && { ui_scope_area: turn.uiScopeArea }) }, turn.turnId]);
+          if (!rows.length) return false;
+          turn.userMessageId = rows[0].id;
+          await connection.query(`UPDATE inspection_chats SET state=jsonb_set(state,'{title}',to_jsonb($2::text))
+            WHERE id=$1 AND state->>'title' IS NULL`, [session.id, turn.text.slice(0, 28)]);
+        }
         return true;
       });
     },
@@ -158,9 +179,22 @@ export async function openStore(connectionString) {
     },
     async list(archived = false) {
       const { rows } = await pool.query(
-        `SELECT ${chatColumns} FROM inspection_chats c WHERE deleted_at IS NULL AND (archived_at IS NOT NULL)=$1
-         ORDER BY archived_at DESC NULLS LAST, created_at DESC`, [archived]);
-      return rows.map(chatView);
+        `SELECT ${chatColumns}, req.record AS latest_request
+         FROM inspection_chats c
+         LEFT JOIN LATERAL (
+           SELECT r.record FROM inspection_requests r WHERE r.chat_id=c.id ORDER BY r.updated_at DESC LIMIT 1
+         ) req ON true
+         WHERE c.deleted_at IS NULL AND (c.archived_at IS NOT NULL)=$1
+         ORDER BY c.archived_at DESC NULLS LAST, c.created_at DESC`, [archived]);
+      const now = Date.now();
+      return rows.map(row => {
+        const view = chatView(row);
+        let request = row.latest_request ?? null;
+        if (request && ['pending', 'queued'].includes(request.state) && Date.parse(request.deadline_at) <= now) {
+          request = { ...request, state: 'failed', error: '上次请求未完成，请重试。', finished_at: new Date(now).toISOString() };
+        }
+        return { ...view, request };
+      });
     },
     async remove(id) {
       return transaction(async db => {

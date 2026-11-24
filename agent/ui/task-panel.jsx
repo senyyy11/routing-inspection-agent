@@ -1,10 +1,7 @@
 import { useEffect, useState } from 'react';
+import { taskLabels } from '../core/task-state.js';
 
-const labels = {
-  active: '已下发', accepted: '已接收', queued: '已排队', running: '执行中',
-  completed: '已完成', canceled: '已取消', failed: '执行失败', rejected: '设备拒绝',
-  dispatch_unknown: '回执待核实', not_sent: '未发送'
-};
+const labels = { ...taskLabels, dispatch_unknown: '回执待核实' };
 
 export function TaskPanel({ device, onClose, onOpen, busy, revision }) {
   const [result, setResult] = useState(null);

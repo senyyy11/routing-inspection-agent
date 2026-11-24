@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "jsx": "react-jsx",
+    "checkJs": false,
+    "allowJs": true,
+    "noEmit": true
+  },
+  "include": ["core/**/*.js", "backend/**/*.js", "model/**/*.js", "ui/**/*.js", "ui/**/*.jsx", "scripts/**/*.js", "server.js", "demo.js", "simulator.js"],
+  "exclude": ["node_modules", ".local-run", ".npm-cache"]
+}

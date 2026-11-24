@@ -1,9 +1,10 @@
-import { draftPrompt, changePrompt, changeSlots, mergeTaskDraft, invalidateDraftCard } from './task-draft.js';
+import { draftPrompt, errorPrompt, changePrompt, changeSlots, slotFields, mergeTaskDraft, invalidateDraftCard } from './task-draft.js';
 import { stopPhrases } from './inspection-skill.js';
 import { handle, withSelectedPoint, prepareInspection, planRouteEdit, routeEditError } from './workflow.js';
 import { resolveDeviceScope } from './device-scope.js';
 import { expandRoute, migrateRoute } from './route-selector.js';
-import { legacyQuery, queryHelp, readQueries, validateQueries } from './readonly-query.js';
+import { legacyQuery, readQueries, validateQueries } from './readonly-query.js';
+import { buildNeutralFallback, queryClarification, resolveFallbackSelection } from './fallback.js';
 
 export function createAgent(defaultCatalog, interpret, schedules) {
   return async ({ session, text, history, tools, input, messageId, recall, deviceContext, uiScopeArea, trace,
@@ -11,51 +12,18 @@ export function createAgent(defaultCatalog, interpret, schedules) {
     tools = { ...tools, queryFocus, trace };
     let originalText = input?.intent === 'reinterpret' ? input.originalText : text;
     let selectedFallback;
-    const neutral = (reason = 'model_unknown', kind) => {
-      trace?.('fallback', { reason });
-      if (session.taskDraft?.pending_change) return { ...changePrompt(session, catalog), readonly: true, fallbackReason: reason };
-      const active = session.taskDraft || session.draftDeviceId || Object.keys(session.draft ?? {}).length;
-      kind ??= active ? 'context' : 'intent';
-      const choices = kind === 'slots'
-        ? [['route', '路线'], ['execute_at', '时间'], ['target_device', '设备'], ['priority', '优先级']]
-        : kind === 'mode' ? [['update', '修改当前草稿'], ['new', '新建任务']]
-          : kind === 'no_draft' ? [['new', '新建任务']]
-            : active ? [['update', '继续修改当前草稿'], ['query', '查询信息'], ['new', '新建任务']]
-              : [['query', '查询信息'], ['task', '下发任务']];
-      const fallback = { id: crypto.randomUUID(), draft_id: session.taskDraft?.draft_id ?? null,
-        draft_version: session.taskDraft?.version ?? null, kind, originalText, reason };
-      fallback.options = choices.map(([value, label]) => ({ label, action: {
-        type: 'fallback_choice', fallback_id: fallback.id, draft_id: fallback.draft_id, value
-      } }));
-      session.fallback = fallback;
-      const text = kind === 'slots' ? '想改哪一项？' : kind === 'mode' ? '修改当前草稿，还是新建任务？'
-        : kind === 'no_draft' ? '当前没有可以修改的任务。要新建一个吗？' : active ? '你想做什么？' : '你是想查询信息，还是下发任务？';
-      return { text, fallback: structuredClone(fallback), fallbackReason: reason };
-    };
+    const neutral = (reason = 'model_unknown', kind) => buildNeutralFallback(session, catalog, originalText, trace, reason, kind);
     const complete = result => {
       if (result.fallbackReason) return neutral(result.fallbackReason, result.fallbackReason === 'draft_mode_missing' ? 'mode' : undefined);
       if (result.clarificationChoice) return neutral('draft_mode_missing', 'mode');
       return selectedFallback ? { ...result, readonly: false, selectedFallback } : result;
     };
     if (input?.intent === 'fallback_choice') {
-      const fallback = session.fallback;
-      const option = fallback?.options.find(option => option.action.value === input.value);
-      if (!fallback || fallback.id !== input.fallback_id || fallback.draft_id !== input.draft_id
-        || fallback.draft_id !== (session.taskDraft?.draft_id ?? null)
-        || fallback.draft_version !== (session.taskDraft?.version ?? null) || fallback.selected || !option) {
-        return { text: '这个选项已过期，请使用当前选项。', readonly: true };
-      }
-      selectedFallback = { id: fallback.id, label: option.label };
-      fallback.selected = option.label;
-      originalText = fallback.originalText;
-      if (changeSlots.includes(input.value)) {
-        input = { intent: 'create', mode: 'update', change_request: { slot: input.value } };
-      } else if (input.value === 'update' && fallback.kind !== 'mode') {
-        return { ...neutral(fallback.reason, 'slots'), selectedFallback };
-      } else {
-        input = { intent: 'reinterpret', originalText, forced_intent: input.value === 'query' ? 'query' : 'task',
-          ...(input.value !== 'query' && { forced_mode: input.value === 'update' ? 'update' : 'new' }) };
-      }
+      const resolved = resolveFallbackSelection(session, catalog, input, trace);
+      if (resolved.reply) return resolved.reply;
+      selectedFallback = resolved.selectedFallback;
+      originalText = resolved.originalText;
+      input = resolved.input;
     }
     const dispatchQuery = (intent, fromUi = false, model) => {
       const mapped = intent.intent === 'query' ? { queries: validateQueries(intent.queries, fromUi), legacy: fromUi ? intent.queryContext : undefined }
@@ -134,8 +102,13 @@ export function createAgent(defaultCatalog, interpret, schedules) {
       trace?.('intent_route', { intent: input.intent, source: 'structured_action' });
       return complete(await (dispatchQuery(input, true) ?? handle(session, input, tools, catalog, messageId, uiScopeArea)));
     }
+    const currentPointIds = session.taskDraft?.slots.route.value?.materialized_points ?? [];
+    const draftPointLabels = currentPointIds.flatMap(id => {
+      const point = catalog.points.find(item => (item.point_id ?? item.id) === id);
+      return point ? [point.name, point.number, ...(point.aliases ?? [])].filter(Boolean) : [];
+    });
     const request = { session: { ...session, draft: migrateRoute(session.draft ?? {}) }, text: originalText, history, deviceContext, uiScopeArea, signal,
-      forced_intent: input?.forced_intent, forced_mode: input?.forced_mode,
+      forced_intent: input?.forced_intent, forced_mode: input?.forced_mode, draftPointLabels,
       queryFocus: catalog.devices.find(device => device.id === queryFocus)?.name,
       trace, regions: [...new Set(catalog.points.map(point => point.area))],
       async checkRoute(parsed) {
@@ -172,7 +145,7 @@ export function createAgent(defaultCatalog, interpret, schedules) {
     if (signal?.aborted) throw signal.reason ?? new Error('Request cancelled');
     if (parsed.error) {
       const response = neutral('model_call_failed');
-      return { ...response, text: session.taskDraft?.pending_change ? response.text : parsed.error, requestFailed: true };
+      return { ...response, text: parsed.error, requestFailed: true };
     }
     let { input: intent, model, reply } = parsed;
     trace?.('intent_route', { intent: intent.intent, about: intent.about, source: 'model' });
@@ -190,8 +163,7 @@ export function createAgent(defaultCatalog, interpret, schedules) {
         intent = { ...intent.known_slots, intent: intent.about === 'task' ? 'create' : 'create_schedule',
           mode: intent.mode ?? intent.known_slots?.mode,
           ...(changeSlots.includes(intent.slot) && session.taskDraft?.slots[intent.slot]?.state === 'filled'
-            && !Object.hasOwn(intent.known_slots ?? {}, intent.slot)
-            && !(intent.slot === 'route' && intent.known_slots?.route_edit)
+            && !(slotFields[intent.slot] ?? [intent.slot]).some(field => Object.hasOwn(intent.known_slots ?? {}, field))
             && { mode: 'update', change_request: { slot: intent.slot } }) };
       } else return neutral('model_unknown');
     }
@@ -292,10 +264,15 @@ export function createAgent(defaultCatalog, interpret, schedules) {
             draftVersion: session.scheduleDraftVersion,
             candidateSchedule: { ...session.scheduleDraft, params: merged.routeFailure.candidateDraft } };
         }
-        const prompt = draftPrompt(session, catalog);
         const { candidateSchedule, ...visibleChoice } = session.locationChoice ?? {};
-        return { ...prompt, text: merged.prefix + merged.errors.map(item => item.text).join(' ') + prompt.text,
-          ...(candidateSchedule && { locationChoice: visibleChoice }) };
+        const locationChoice = candidateSchedule ? visibleChoice : undefined;
+        const prompt = merged.errors.length
+          ? errorPrompt(session, merged.errors, catalog, { prefix: merged.prefix, locationChoice, scopeOptions: merged.errors[0]?.scopeOptions })
+          : (() => {
+            const p = draftPrompt(session, catalog);
+            return { ...p, text: merged.prefix ? `${merged.prefix}\n${p.text}` : p.text };
+          })();
+        return { ...prompt, ...(locationChoice && { locationChoice }) };
       }
       const proposed = await proposeSchedule(session, session.scheduleDraft, schedules);
       if (routeUpdate) {
@@ -318,16 +295,6 @@ export function createAgent(defaultCatalog, interpret, schedules) {
     const result = complete(await handle(session, intent, tools, catalog, messageId, uiScopeArea));
     return model ? { ...result, model } : result;
   };
-}
-
-const queryQuestions = { ambiguous_task_ref: '请说明要查设备正在执行的任务，还是指定一条历史任务。',
-  ambiguous_device: '请说明要查询哪台设备。', missing_query_subject: '请说明要查询哪个对象。', missing_query_attribute: '请说明想查看这个对象的哪项信息。' };
-
-function queryClarification(trace, reason, text = queryQuestions[reason] ?? queryHelp) {
-  trace?.('query_reference', { status: 'need_clarification', reason, candidates: [] });
-  trace?.('query_reader', { readers: [], status: 'need_clarification' });
-  trace?.('query_reply', { text, template_fallback: true, renderer: 'template' });
-  return { text, readonly: true };
 }
 
 async function proposeSchedule(session, draft, schedules, previous = null) {
