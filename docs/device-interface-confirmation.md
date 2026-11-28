@@ -1,305 +1,530 @@
-# 设备接口确认文档
+# 巡检对话智能体 — 机器狗侧 MQTT 接口文档（v1）
 
-网关侧正式协议见[机器狗网关 MQTT 接口 v1](./机器狗网关-MQTT接口-v1.md)。下文保留模拟协议及设备能力的历史对照；正式网关的主题前缀为 `inspection/v1`。
+- **文档版本**：v1.1
+- **更新日期**：2026-11-27
+- **适用对象**：机器狗 Ubuntu 网关 / 机载控制侧研发与联调工程师
+- **通信协议**：MQTT 5.0 over TLS（UTF-8 JSON）
 
-### 平台启动和数据隔离
+---
 
-- 在 `agent` 目录运行 `.\local.ps1 start`，沿用本地开发库、进程内 Broker、模拟狗和演示点位。这个入口会自行选择回环 Broker。
-- 正式入口为 `npm.cmd start`。在 `agent/.env` 配置 `DATABASE_URL` 指向单独的 PostgreSQL 数据库（例如新建的 `tjgd_agent_live`）；可以沿用同一个 PostgreSQL 实例。已使用过的演示库继续用于原入口。首次打开空正式库时会创建表，现场点位和默认路线初始为空。旧版已有业务表但没有环境标记的库留给原使用流程，正式环境使用新库。
-- 将 `MQTT_URL` 设为 `mqtts://agent-local:URL编码后的密码@47.93.132.27:8883`，同时设置 `MQTT_CA_FILE=../deploy/mqtt-broker/tjgd-mqtt-ca.crt`；使用既有 SSH 隧道时可改为 `mqtt://agent-local:URL编码后的密码@127.0.0.1:11883`。公网和隧道都使用 MQTT 5.0 与正式 Topic。
-- 当前工作站使用 `MQTT_URL=mqtts://agent-local@47.93.132.27:8883`。在 Windows PowerShell 中进入 `agent` 目录，通过 `$env:MQTT_PASSWORD = (Get-Credential -UserName 'agent-local' -Message 'MQTT password').GetNetworkCredential().Password` 输入密码，再运行 `npm.cmd start`。密码在该终端会话中有效。
-- 在 `.env` 内填写真实设备清单，如 `GATEWAY_DEVICES='[{"id":"dog-001","name":"现场一号狗"}]'`。只有完成对应关系登记的设备才加入；未配置时界面提示配置设备。设备是否在线仍以实际回执为准。
-- 平台 MQTT 账号需获准订阅 `inspection/v1/+/replies`，并向已分配设备的 `requests` 发布。启用 `TASK_DEVICE_PROTOCOL=task-id-v1` 时还需订阅 `inspection/v1/+/task-events`；启用 `SCHEDULE_DEVICE_PROTOCOL=run-id-v1` 时还需订阅 `inspection/v1/+/run-events`，并会启动定时任务工作进程。初次只读联调可保持两个开关未设置。
+## 1. 概述与通信架构
 
-## 0. 文档说明
+本协议定义**巡检对话智能体平台**与**机器狗侧网关**之间的标准接入规范。双方通过平台部署的云端 EMQX Broker 进行异步消息通信：
 
-版本 v1.0 · 2026-11-13 · 待设备侧确认
-
-本文供设备侧工程师与平台工程师核对接口、语义及降级行为。✅ 表示平台已实现并在使用，🆕 表示本次新增的对接要求，❓ 表示现有实现与对接要求有差异。所有具体 MQTT 主题、报文字段名、枚举和示例均为**模拟器假设，待设备侧确认**。平台的本地验证不构成真机协议确认。
-
-| 需求等级 | 含义 |
-|---|---|
-| MUST | 缺失时对应功能无法正确工作，括号注明适用条件 |
-| SHOULD | 可降级，准确性或体验会下降 |
-| MAY | 可选能力，缺失时如实展示未提供 |
-
-| 变更约束 | 含义 |
-|---|---|
-| 🔒 锁定 | 语义、类型、枚举或顺序是双方约定。变更需提前通知并联合验证 |
-| 🔧 可适配 | 可调整字段名、格式或位置，需提前告知并提供样例。平台在适配层处理 |
-| ⚪ 自由 | 平台不依赖具体内容，设备侧可自行决定 |
-
-## 1. 需要设备侧优先答复的问题
-
-1. **R-01、R-02** 如何稳定识别每台设备？空闲、任务中、返航、充电各自的判定边界是什么？
-2. **R-03、R-04** 当前任务如何查询？如何区分明确无任务、字段未提供和设备未应答？
-3. **R-05、R-06** 设备任务标识是否全生命周期稳定？平台传入的运行标识能否在回执、当前任务、队列、查询和事件中原样回传？
-4. **R-16** 对正在执行和等待执行的任务，分别如何取消？如何区分取消已完成、仅接收、已开始或已结束、任务不存在？
-5. **R-17** 设备是否允许本平台取消由其他平台发起的任务？有何限制？
-6. **R-18** 创建回执如何区分排队、立即执行、实际抢占和拒绝？拒绝是否有稳定错误码？
-7. **R-19** 相同运行标识重试是否幂等？设备重启后能否继续去重，保留多久？
-8. **R-20、R-23** 是否支持提前下发和带时区的计划时间？时钟同步、早到/过期请求怎么处理？
-9. **R-21** 结果如何主动上报？执行、跳过、失败、取消、冲突分别返回什么，断线能否补报？
-10. **R-25** 导航坐标使用什么坐标系和单位，如何传楼层与地图版本？
-
-## 2. 平台当前实现
-
-以下接口均使用模拟 MQTT JSON。方向为平台发送请求、设备回执；主动事件单独列出。现有主题为 inspection/demo/{device}/requests、replies、task-events、run-events。读取发布 QoS 1，写操作发布 QoS 0，订阅和模拟设备回执/事件为 QoS 1。平台不自动重放普通写指令。真实 Broker、鉴权、主题和 QoS 待确认。
-
-### 2.1 公共信封
-
-| 方向 / 字段 | 类型和范围 | 平台用途 | 变更 | 等级 | 现状 | 缺失或无效时 |
-|---|---|---|---|---|---|---|
-| 主题设备段 | 稳定唯一字符串 | 将请求、回执和事件关联到设备 | 🔒 | MUST | ✅ 模拟约定 | 无法定位设备 |
-| 请求 action | 字符串，操作见下表 | 指定设备操作 | 🔒 | MUST | ✅ 模拟约定 | 设备无法分发 |
-| 请求/回执 requestId | UUID 字符串，原样回传 | 匹配请求和回执 | 🔒 | MUST | ✅ 模拟约定 | 等待超时 |
-| 请求 expiresAt | Unix 毫秒数 | 让模拟设备拒绝迟到命令 | 🔒 | SHOULD | ✅ 模拟约定 | 设备可能处理已经过时的命令 |
-| 回执/事件 reason | 字符串 | 展示原因并留痕 | ⚪ | SHOULD | ✅ 模拟约定 | 只展示状态或结果待核实 |
-
-### 2.2 设备状态、当前任务和待执行任务
-
-平台使用 action=device_status 请求，无业务载荷。当前任务和队列随状态一起返回。两套模拟命名分别为下表斜线前后。旧式平铺模拟回报也可读取，但缺字段仍按未提供处理。
-
-| 回执字段 | 类型和范围 | 平台用途 | 变更 | 等级 | 现状 | 缺失或无效时 |
-|---|---|---|---|---|---|---|
-| state / deviceState | idle、busy、returning、charging | 状态查询和下发前分流 | 语义 🔒，命名 🔧 | MUST | ✅ 模拟假设 | 回答未知，移动巡检不提供确认下发入口 |
-| battery / batteryPercent | 0–100 数值 | 显示电量 | 🔧 | SHOULD | ✅ 模拟假设 | 提示未提供有效电量 |
-| current_task / currentTask | 对象或 null | 区分有任务、明确为空、缺字段 | 语义 🔒，命名 🔧 | MUST | 🆕 模拟已实现 | 无法确认当前任务 |
-| pending_tasks / pendingTasks | 任务对象数组；[] 或 null 表示明确为空 | 展示等待任务及核对平台记录 | 语义 🔒，命名 🔧 | SHOULD | 🆕 模拟已实现 | 无法核对待执行队列 |
-| position | 可选对象，label 或 lat/lng 数值 | 只读位置展示 | 🔧 | MAY | 🆕 适配已支持，模拟未提供 | 提示未提供位置 |
-
-当前任务和等待任务共用以下字段：
-
-| 任务字段 | 类型和范围 | 平台用途 | 变更 | 等级 | 现状 | 缺失或无效时 |
-|---|---|---|---|---|---|---|
-| device_task_id / taskId | 字符串 | 精确定位取消和状态查询对象 | 语义 🔒，命名 🔧 | MUST | ✅ 模拟假设 | 对象不完整，无法安全取消 |
-| platform_run_id / runId | 字符串，与下发 run_id 相同 | 在同一设备下精确关联平台记录 | 语义 🔒，命名 🔧 | MUST | 🆕 模拟已回报 | 不匹配，不据此断言外部来源 |
-| origin | platform、external、schedule | 说明来源，辅助对账 | 🔧 | SHOULD | 🆕 模拟假设 | 只说明未匹配到平台记录 |
-| name / taskName | 字符串 | 展示任务描述 | 🔧 | SHOULD | ✅ 模拟假设 | 用已匹配的路线或通用描述 |
-| priority | low、normal、high，依次增大 | 查询和下发前比较 | 枚举/顺序 🔒，命名 🔧 | SHOULD | ✅ 模拟假设 | 显示未知；只读查询仅在精确匹配时可引用平台下发快照 |
-| status | queued、running、paused、cancelling | 展示设备任务状态 | 🔒 | SHOULD | ❓ 模拟主要产生 queued、running | 提示未提供状态 |
-| progress | 0–100 数值 | 展示设备进度 | 🔧 | MAY | ✅ 模拟值 | 提示未提供进度 |
-| started_at / startedAt | 带时区 ISO 8601 字符串 | 显示开始时间 | 🔧 | MAY | ✅ 模拟按开始执行记录 | 提示未提供开始时间 |
-| route_points / routePoints | 按执行顺序的对象数组，name 必填、detection 可选 | 查询点位顺序与检测项 | 🔧 | MAY | 🆕 适配已支持，模拟未提供 | 精确匹配时展示平台快照，否则提示未提供 |
-| route_points[].name / detection | 字符串；检测项词表待确认 | 显示点位名称和检测项 | 🔧 | MAY | 🆕 适配已支持，模拟未提供 | 无名称则忽略无效路线，未给检测项则按缺失处理 |
-
-设备状态只读请求默认每次 2 秒，失败重试 1 次，缓存 2 秒。缓存失效后请求失败会显示最后确认时间（如有），并说明本次无法确认。下发确认前重新读设备，绕过只读短缓存。可用性判定采用设备实时回报，平台记录只补充已匹配的任务。
-
-### 2.3 任务下发
-
-平台→设备，action=create；设备→平台，业务回执。
-
-| 方向 / 字段 | 类型和范围 | 平台用途 | 变更 | 等级 | 现状 | 缺失或无效时 |
-|---|---|---|---|---|---|---|
-| 请求 points | 非空有序数组 | 保持用户确认的巡检顺序 | 🔒 | MUST | ✅ 模拟假设 | 不应接受任务 |
-| 请求 points[].pointId | 字符串 | 平台点位关联；导航用坐标 | 🔧 | SHOULD | ❓ 设备是否需要待确认 | 不依赖它导航 |
-| 请求 points[].lat / lng | 数值；平台检查纬度 ±90、经度 ±180 | 传递平台点位坐标 | 🔒 | MUST | ❓ 模拟数据，无真机坐标系验证 | 无法保证设备导航正确 |
-| 请求 points[].detection | window、leaves、crowd、fire、smoke | 指定每站检测项 | 🔒 | MUST | ❓ 模拟器未执行真实检测 | 无法完成对应检测 |
-| 请求 startAt | 带时区 ISO 8601 字符串 | 表达立即或计划执行时间 | 语义 🔒，格式 🔧 | MUST（预约） | ✅ 模拟假设 | 提前下发无法保证按时执行 |
-| 请求 count | 整数 | 传递执行次数 | 🔒 | SHOULD | ❓ 模拟未按该字段实际重复巡检 | 重复次数无法保证 |
-| 请求 priority | low、normal、high | 设备排队或抢占；平台保存快照 | 枚举/顺序 🔒，命名 🔧 | SHOULD | ✅ 模拟假设 | 无法比较预期调度行为 |
-| 请求 run_id | 平台生成的 UUID | 幂等与精确对账，单次与定时均携带 | 语义 🔒，命名 🔧 | MUST | 🆕 单次已携带；定时已使用 | 无法安全重试或关联 |
-| 请求 run_kind | 单次为 one_off；定时省略 | 模拟端区分事件通道和设备任务标识 | 🔧 | SHOULD | 🆕 模拟约定 | 当前模拟端把带运行标识的请求走定时路径 |
-| 回执 taskId | 设备任务标识字符串 | 单次任务操作、查询 | 🔒 | MUST | ✅ 模拟约定 | 单次下发标记待核实 |
-| 回执 run_id | 原运行标识 | 定时确认、对账；模拟单次也回传 | 语义 🔒，命名 🔧 | MUST | ❓ 单次当前主要凭 taskId 和状态接收；定时允许同值 taskId 兼容 | 定时下发可能待核实 |
-| 回执 status | accepted、queued、running、completed、failed、canceled、rejected；定时还可 skipped 等 | 展示设备确认结果 | 🔒 | MUST | ❓ running 未单独区分是否抢占 | 未识别的回执不视为成功 |
-| 回执 results | 可选字符串数组 | 存储已完成的巡检结果 | 🔧 | MAY | ✅ 模拟结果 | 只展示已知任务状态 |
-
-### 2.4 取消、打断与待执行取消
-
-| 操作及方向 | 字段 | 类型/范围 | 平台用途 | 变更 | 等级 | 现状 | 缺失时 |
-|---|---|---|---|---|---|---|---|
-| cancel 请求 | taskId | 设备任务标识字符串 | 取消已知任务；当前卡片用它先停止旧任务 | 🔒 | MUST | ✅ 模拟约定 | 无法指定目标 |
-| cancel 回执 | status、reason | canceled/cancelled、accepted/pending/canceling/cancelling、running、queued、unknown、rejected；原因可选 | 区分已取消、待确认、拒绝、未知 | 状态 🔒，原因 ⚪ | MUST | ❓ 模拟不存在回 unknown，现有语义未细分 | 不能确认停止，不继续依赖停止的下发 |
-| interrupt 请求/回执 | taskId / status | 模拟回 interrupted 或 rejected | 模拟器保留操作；当前确认流程实际调用 cancel | 🔒 | MUST（如双方约定独立打断） | ❓ 未接入业务确认链路 | 依赖 cancel 的明确结果 |
-| cancel_pending 请求 | run_id | UUID 字符串 | 暂停、删除、改版时取消待执行的定时 Run | 🔒 | MUST（定时） | ✅ 模拟约定 | 不生成冲突的替代任务 |
-| cancel_pending 回执 | run_id、status、reason | cancelled、already_started、completed、rejected；原因可选 | 取消确认、阻止重复执行 | 结果 🔒，原因 ⚪ | MUST（定时） | ❓ 模拟对不存在的运行标识建立取消记录并回 cancelled，未单独回不存在 | 保持待核实，必要时告警 |
-
-### 2.5 主动事件、历史状态、告警和图片
-
-| 接口 / 方向 | 字段 | 类型/范围 | 平台用途 | 变更 | 等级 | 现状 | 缺失时 |
-|---|---|---|---|---|---|---|---|
-| task-events 设备→平台 | taskId、status、reason、results | 设备标识；运行/终态；可选原因及字符串结果数组 | 更新单次任务；结束状态与结果持久化 | 标识、状态 🔒；其余 🔧 | SHOULD | ✅ 模拟约定 | 平台无主动更新；显式查询可读实时状态 |
-| task-events 设备→平台 | run_id | 原运行标识 | 模拟单次事件也附带，平台目前仍按设备和 taskId 更新单次任务 | 🔧 | MUST（完整对账） | ❓ 未作为单次事件的主要关联键 | 回执丢失时可能无法认领事件 |
-| run-events 设备→平台 | run_id、status、reason | UUID；running、completed、skipped、failed、canceled/cancelled、conflict_cancelled；可选原因 | 更新定时 Run，并按实际结果通知 | 状态 🔒；其他 🔧 | MUST（定时） | ✅ 平台按协议开关接收，模拟未主动构造所有终态 | 周期性查状态，长期未确认则标记未知 |
-| status 请求 平台→设备 | taskId；定时同时带 run_id | 任务标识 | 精确查询历史非终态或核对定时 Run | 🔒 | SHOULD | ✅ 模拟约定 | 无法按任务核对 |
-| status 回执 设备→平台 | status、run_id、progress、results | 状态字符串，查不到时模拟为 unknown；可选原运行标识、百分比、字符串数组 | 进度和状态查询；定时核对 | 状态 🔒；其他 🔧 | SHOULD | ❓ unknown 与不存在是否同义待确认 | 显示最后已知状态或待核实 |
-| device_alarms 请求/回执 | 无业务参数；status、alarms | 状态字符串、字符串数组 | 读取设备告警 | 🔧 | SHOULD | ✅ 模拟回 ok 和空数组 | 提示未取得告警 |
-| alarms 请求/回执 | taskId；status、alarms | 字符串、字符串数组 | 查指定任务告警 | 🔧 | MAY | ✅ 模拟回空数组 | 不显示未经确认的告警 |
-| images 请求/回执 | taskId、limit；status、images、total | 字符串、请求张数 1–50；状态、对象数组、总数 | 查指定任务的巡检图片 | 🔧 | MAY | ✅ 模拟图片 | 提示无图片或未提供 |
-| images[].url / label | 图片地址字符串 / 可选说明 | 显示图片及可读替代文本 | 🔧 | MAY | ✅ 模拟 data SVG，真实地址与授权待确认 | 忽略无效图片 |
-
-## 3. 需要设备侧提供或确认的内容
-
-编号与第 5 节一致。涉及真实设备字段时请提供请求、成功、缺字段、业务拒绝和离线重连样例。
-
-| 范围 | 设备侧待提供 | 平台收到后如何使用 | 缺失时 |
-|---|---|---|---|
-| R-01–R-05、R-14 | 状态、任务及队列的权威接口，明确 null、缺字段、非法值的含义 | 统一转换为有值、明确无值、未提供，区分通信失败 | 保留未知，移动巡检依现行策略阻止下发 |
-| R-06、R-09、R-13 | 原样回传运行标识，说明来源字段及可用路线字段 | 按设备和运行标识精确匹配；设备值优先 | 只能展示设备明确回报的字段 |
-| R-16–R-19 | 取消、抢占、拒绝的回执和持久幂等机制 | 区分业务结果，避免重复执行 | 不确认成功，不自动重放普通写操作 |
-| R-20–R-22、R-28 | 预约时间、终态事件、重连后对账和限频 | 管理定时下发、核对任务并展示实际结果 | 保持待核实，设备未确认取消时保留旧时间槽 |
-| R-23、R-25–R-27 | 时钟基准、坐标系、楼层、地图版本、无效坐标的处理 | 防止时间或目的地被误解 | 真机导航正确性无法验收 |
-| R-07、R-08、R-10–R-12、R-15、R-24、R-29–R-31 | 可选属性、历史查询、遥测、超时、错误语义和离线行为 | 细化查询和运维反馈 | 按第 5 节降级 |
-
-与基线存在两处直接差异。R-01 的状态未知在当前平台会拦截移动巡检下发，无法通过额外确认直接下发。R-17 尚无设备侧能力声明，外部任务在面板中只读；确认卡仍可对有稳定标识的当前任务发起取消，由设备回执决定结果。R-06、R-08、R-16、R-18、R-19、R-21、R-22 的部分实现及缺项见第 2、5 节。
-
-## 4. 时序说明
-
-1. **单次下发。** 平台生成确认卡。用户确认后平台重新读取设备状态，必要时重新确认。平台先保存下发记录，再携带运行标识发送任务。设备明确接收后更新平台记录；回执未知时保留待核实。设备决定实际开始时间和是否抢占。
-2. **提前下发。** 按站点时区在计划日期前一日生成有序点位快照并发送。同一 Run 重试沿用原运行标识。到点是否执行和冲突处理由设备决定。设备终态通过事件回写或按原标识查询核对。
-3. **取消 / 打断。** 普通打断先按设备当前任务标识发取消；收到已取消回执，或在限时内读到设备空闲，才发新任务。定时规则修改先取消旧 Run，确认后才允许替代；旧任务已开始或已完成时保留实际结果。
-4. **状态查询。** 先读设备快照。仅在精确匹配时用平台快照补充；设备确认空闲且当前任务明确为空才显示无进行中的任务。历史终态读平台记录。
-5. **上线对账。** 平台可在查询到队列明确为空时发现平台仍有待执行记录的差异，并记录告警；定时核对器按 Run 查询结果。自动在设备上线时触发全量对账、跨平台历史拉取和自动纠正尚未实现，需确认队列和重连协议。
-
-## 5. 字段与行为分级总表
-
-以下按 R-01 至 R-31 计数。同一编号包含锁定语义和可适配字段名时，在两个维度均计入。第 2 节列出各接口实际字段和兼容名。
-
-| 编号 | 字段或行为 | 所属接口 | 需求等级 | 变更约束 | 现状 | 降级行为 |
-|---|---|---|---|---|---|---|
-| R-01 | 四种设备状态与语义 | 设备状态 | MUST | 🔒 | ✅ | 状态未知时阻止移动巡检下发 |
-| R-02 | 设备标识稳定唯一 | 公共信封 | MUST | 🔒 | ✅ | 不能关联设备、会话和任务 |
-| R-03 | 当前任务对象或明确为空 | 设备状态 | MUST | 🔒 | 🆕 | 只能说当前任务无法确认 |
-| R-04 | 明确为空、缺字段、不可达可区分 | 设备状态 | MUST | 🔒 | 🆕 | 不能断言没有任务 |
-| R-05 | 设备任务标识全生命周期不变 | 当前任务、状态、取消 | MUST | 🔒 | ✅ | 不能安全查询或取消 |
-| R-06 | 原样回传平台运行标识 | 下发、查询、事件 | MUST | 🔒 / 🔧 | ❓ | 无法确认对应记录；单次事件仍按设备任务标识更新 |
-| R-07 | 优先级和大小顺序 | 设备任务、下发 | SHOULD | 🔒 / 🔧 | ✅ | 显示未知；无任务标识时不提供打断 |
-| R-08 | 任务状态枚举及语义 | 当前任务、状态、事件 | SHOULD | 🔒 | ❓ | 未知状态如实显示，暂停和取消中需联调 |
-| R-09 | 任务来源 | 当前任务、队列 | SHOULD | 🔧 | 🆕 | 只在设备明确回报时断言外部来源 |
-| R-10 | 任务名称或类型 | 当前任务、队列 | SHOULD | 🔧 | ✅ | 显示通用任务描述 |
-| R-11 | 进度 | 当前任务、状态 | MAY | 🔧 | ✅ | 提示未提供进度 |
-| R-12 | 开始时间 | 当前任务 | MAY | 🔧 | ✅ | 提示未提供开始时间 |
-| R-13 | 路线和检测项 | 当前任务、队列 | MAY | 🔧 | 🆕 | 只能引用已匹配的平台快照 |
-| R-14 | 待执行队列 | 设备状态 | SHOULD | 🔒 | 🆕 | 无法核对已排队任务 |
-| R-15 | 外部任务的历史查询 | 历史状态 | MAY | 🔧 | 🆕 | 外部任务结束后平台无法查询 |
-| R-16 | 当前/等待任务取消结果 | 取消、打断 | MUST | 🔒 | ❓ | 未确认停止时不下发依赖打断的新任务 |
-| R-17 | 是否允许取消外部任务 | 取消 | MUST | 🔒 | ❓ | 外部条目只读；确认卡能否成功打断由设备回执决定 |
-| R-18 | 下发接受、排队、抢占或拒绝 | 下发 | MUST | 🔒 | ❓ | 只展示明确状态，running 不能证明抢占 |
-| R-19 | 运行标识持久幂等 | 下发 | MUST | 🔒 | ❓ | 模拟去重只在内存；真机未确认时重试可能重复执行 |
-| R-20 | 提前下发与计划时间 | 下发 | MUST | 🔒 | ✅ | 预约方案无法成立 |
-| R-21 | 定时结果及带运行标识的事件 | 定时事件 | MUST | 🔒 / 🔧 | ❓ | 退回状态核对，长期未确认标记未知 |
-| R-22 | 重连后队列对账 | 队列、历史状态 | SHOULD | 🔧 | ❓ | 查询可发现差异，尚无上线全量核对 |
-| R-23 | 带时区 ISO 8601 或 UTC | 时间字段 | MUST | 🔧 | ✅ | 无法可靠显示或解释执行时间 |
-| R-24 | 电量等遥测 | 设备状态 | SHOULD | 🔧 | ✅ | 提示设备未提供 |
-| R-25 | 坐标系、楼层、地图版本 | 下发 | MUST | 🔒 | ❓ | 无法保证真机导航正确 |
-| R-26 | 不可达或地图外点位的行为 | 下发 | SHOULD | 🔧 | ❓ | 平台只做静态校验 |
-| R-27 | 内置点位与平台点位关系 | 下发 | SHOULD | 🔧 | ❓ | 用坐标下发；设备是否使用点位标识待确认 |
-| R-28 | 主动事件、轮询和限频 | 事件、状态 | SHOULD | 🔧 | ❓ | 以限时查询和缓存降级 |
-| R-29 | 查询响应时间与限流 | 设备状态 | SHOULD | ⚪ | ❓ | 平台按本地超时和一次重试处理 |
-| R-30 | 稳定错误码与语义 | 公共回执 | SHOULD | 🔧 | ❓ | 只有通用错误和状态待核实 |
-| R-31 | 断网时设备行为 | 设备行为 | SHOULD | ⚪ | ❓ | 只提示暂时无法联系设备 |
-
-分级统计：MUST 14、SHOULD 13、MAY 4。纯 🔒 13、纯 🔧 13、混合 🔒/🔧 3、⚪ 2。按覆盖计，🔒 16、🔧 16、⚪ 2。
-
-## 6. 变更与兼容约定（待双方确认）
-
-- 锁定项建议提前至少 10 个工作日发起协议变更，提供版本、兼容表和报文样例；双方联合测试后再启用。建议保留旧版本至少一个发布周期。未协商的版本变更不直接用于生产。
-- 可适配项提前提交字段映射、缺省行为和异常样例。平台先跑两套报文的回归，再切换映射。
-- 协议版本、通知方式、兼容期、故障回滚及事件补报窗口均待确认。自由文案允许调整，设备侧不应把业务状态只编码在文案中。
-
-## 7. 设备侧答复清单
-
-| 编号 | 问题 | 背景 | 平台目前的默认假设 | 不答复的后果 | 设备侧答复 |
-|---|---|---|---|---|---|
-| D-01 | R-01、R-02：设备标识与四种状态如何定义？ | 分流、绑定 | 采用模拟主题设备段及四种状态 | 设备无法绑定或下发被阻止 | |
-| D-02 | R-03、R-04、R-14：状态查询是否返回当前与待执行任务？null 与省略怎样区分？ | 实时查询和队列对账 | null 明确为空，省略未知，空数组表示空队列 | 无法确认当前或等待任务 | |
-| D-03 | R-05、R-06、R-09：标识可否原样持久化及回传，外部任务如何标记？ | 精确匹配 | 只按设备和原运行标识匹配 | 平台快照无法补充，来源未知 | |
-| D-04 | R-07、R-08、R-10–R-13、R-24：能提供哪些状态、属性和遥测？ | 当前任务细节 | 已识别值可读，其他视为未提供 | 查询信息不完整 | |
-| D-05 | R-15：外部历史能否查询，保留多久？ | 历史查询 | 当前无外部历史接口 | 外部任务结束后无法查历史 | |
-| D-06 | R-16、R-17：取消/打断外部、当前和等待任务分别怎么处理？ | 避免取消错任务 | 外部任务在列表中只读；操作结果由设备回报 | 无法确认能否安全打断 | |
-| D-07 | R-18、R-19：如何回报排队、抢占、拒绝及保证重启后幂等？ | 防止重复执行 | 模拟仅内存去重，running 只代表开始 | 不可确认抢占或安全重试 | |
-| D-08 | R-20、R-23：能否按带时区的计划时间执行，时钟偏差上限是多少？ | 提前下发 | 当前使用带时区 startAt | 定时执行时间不能验收 | |
-| D-09 | R-21、R-22、R-28：主动事件、补报、上线队列对账及轮询限制是什么？ | 定时结果和重连 | 按 Run 查询，队列差异告警 | 任务结果可能长期未知 | |
-| D-10 | R-25–R-27：坐标系、楼层、地图版本、内置点位和无效坐标怎么约定？ | 真实导航 | 模拟经纬度无设备地图绑定 | 无法验收目的地正确性 | |
-| D-11 | R-29–R-31：查询 SLA、业务错误码、断网时的执行行为是什么？ | 超时和恢复 | 本地限时重试，断网只报无法联系 | 无法提供明确恢复策略 | |
-
-## 8. 附录 A：平台内部实现对照（仅内部）
-
-| 字段或行为 | 映射和实现 | 代码位置 |
-|---|---|---|
-| 两套设备回执 | 平铺兼容及 snake/camel 映射；无效字段记录原始值 | [device-snapshot.js](../agent/core/device-snapshot.js) |
-| 只读超时、重试、缓存 | DEVICE_QUERY_TIMEOUT_MS=2000，DEVICE_QUERY_RETRIES=1，DEVICE_QUERY_CACHE_TTL_MS=2000；缓存与焦点为进程内状态 | [device-query-service.js](../agent/backend/device-query-service.js)、[conversations.js](../agent/backend/conversations.js) |
-| 当前任务与属性 | 设备先读，精确匹配后补充；失联不等于空闲 | [current-device-task.js](../agent/core/current-device-task.js)、[readonly-query.js](../agent/core/readonly-query.js) |
-| 历史任务和记录 | 状态按历史指代分流；单次、定时分别查询已保存的快照 | [query-readers.js](../agent/core/query-readers.js)、[task-store.js](../agent/backend/task-store.js)、[schedules.js](../agent/backend/schedules.js) |
-| 请求信封、确认与取消 | 传输期限、操作类型、任务标识仍直接依赖模拟协议；写操作尚无通用协议映射层 | [device.js](../agent/backend/device.js)、[dispatch-policy.js](../agent/backend/dispatch-policy.js)、[operations.js](../agent/backend/operations.js)、[task-tools.js](../agent/backend/task-tools.js) |
-| 预约、结果事件和对账 | 本地规则、提前下发、按 Run 查状态；单次事件以设备和 taskId 入库 | [schedule-worker.js](../agent/backend/schedule-worker.js)、[server.js](../agent/server.js) |
-| 模拟场景 | 一号狗默认 snake、二号狗 camel；可配置 minimal、partial、empty_queue、offline、unknown_state、invalid_fields、missing_current、returning、charging、missing_priority、priority_mismatch | [demo.js](../agent/demo.js)、[simulator.js](../agent/simulator.js) |
-
-除第 5 节差异外，还有三处需要协议联调时重点核对。设备仿真用固定规则产生电量、运行时间和检测结果，真实设备是否能给出这些证据待确认。写指令使用 MQTT QoS 0 并依赖应用回执，过期用两端墙钟解释。主动事件目前没有协议版本、统一序列或重连补报游标，单次与定时的关联通道也不同。本次仅记录这些边界。
-
-## 9. 附录 B：示例报文
-
-所有示例为模拟字段。为突出语义，部分示例省略公共信封；实际请求与回执使用对应的 requestId。
-
-有当前任务（字段完整，包含适配支持的可选字段）：
-
-```json
-{"state":"busy","battery":72,"current_task":{"device_task_id":"external-01","origin":"external","name":"楼道巡检","priority":"high","status":"running","progress":42,"started_at":"2026-11-13T13:00:00Z","route_points":[{"name":"东门","detection":"leaves"}]},"pending_tasks":[]}
+```text
+巡检对话智能体平台  <-- MQTT 5.0 over TLS (8883) -->  云端 EMQX Broker  <-- MQTT 5.0 over TLS (8883) -->  机器狗 Ubuntu 网关
 ```
 
-仅回任务标识和状态的另一套模拟命名：
+**职责边界：**
+- **智能体平台**：负责自然语言理解、多轮补参、点位名称映射、检测能力前置校验、人工二次确认卡片、指令下发与结果汇总展示。
+- **机器狗侧（网关及本体）**：负责订阅本设备指令主题、按约定格式回执与主动上报、自主导航、检测执行、本地任务排队与优先级调度。
 
+> **需求等级说明**
+> - **必选（MUST）**：一期联调与对应功能正常运行所必需；
+> - **推荐（SHOULD）**：缺失时平台可降级展示，但体验或对账准确度下降；
+> - **可选（MAY）**：按机器狗实际能力接入，缺失时平台如实提示“设备未提供”。
+
+---
+
+## 2. 接入配置与传输安全
+
+### 2.1 Broker 与认证信息
+
+| 配置项 | 正式接入约定 |
+| --- | --- |
+| Broker 地址与端口 | `47.93.132.27`，TCP 端口 `8883` |
+| 协议版本 | **MQTT 5.0 over TLS**（支持 TLS 1.3） |
+| 服务端证书校验 | 使用平台随附的私有根证书 `tjgd-mqtt-ca.crt`；客户端须校验证书链并校验服务器证书中的 IP SAN（`47.93.132.27`） |
+| 客户端认证 | 用户名 / 密码认证（无需客户端证书）。首台网关账号为 `gateway-01`，密码通过单独安全渠道交付 |
+| Client ID | 首台网关固定使用 `robotdog-master`（断线重连沿用同一 ID）；其他网关须使用独立 Client ID |
+| 设备 ID（`deviceId`） | 平台分配并与实体机器狗一对一绑定，仅含字母、数字、`_`、`-`。首台设备为 `dog-001` |
+| 报文编码与限制 | UTF-8 JSON 对象；**所有主题一律 `retain = false`**；单条上行报文大小上限 **1 MiB**（1,048,576 字节） |
+
+> 若网关出口受防火墙/安全组限制，请确保允许访问 `47.93.132.27:8883`（TCP 出站）。
+
+### 2.2 Topic 与 QoS 规划
+
+将下表 `{deviceId}` 替换为分配的设备 ID（如 `dog-001`）。网关账号仅拥有其名下设备的对应发布/订阅权限：
+
+| Topic | 方向 | 网关操作 | QoS 约定 | 用途说明 |
+| --- | --- | --- | --- | --- |
+| `inspection/v1/{deviceId}/requests` | 平台 → 网关 | 订阅 | 网关以 **QoS 1** 订阅；平台读请求发 **QoS 1**，写请求发 **QoS 0** | 状态查询、任务下发、取消、查告警/图片 |
+| `inspection/v1/{deviceId}/replies` | 网关 → 平台 | 发布 | **QoS 1**，`retain = false` | 针对某条请求的同步业务回执 |
+| `inspection/v1/{deviceId}/task-events` | 网关 → 平台 | 发布 | **QoS 1**，`retain = false` | 单次巡检任务的状态变更与结果主动上报 |
+| `inspection/v1/{deviceId}/run-events` | 网关 → 平台 | 发布 | **QoS 1**，`retain = false` | 定时巡检单次运行（Run）的主动上报 |
+
+> **为什么平台对写请求使用 QoS 0？**  
+> 平台关闭了客户端离线排队，避免网络闪断重连时由底层 MQTT 协议栈盲目重投 `create`/`cancel` 造成重复执行。写操作可靠性由**应用层业务回执 + 幂等键（`run_id`）+ 查询核对**保障；MQTT 的 `PUBACK` 不代表业务成功。
+
+---
+
+## 3. 公共报文与通用约定
+
+### 3.1 公共信封字段
+
+所有请求与回执均为扁平顶层 JSON 对象（**不额外包裹 `data` 层**）：
+
+**下行请求公共字段（`requests`）：**
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `requestId` | string (UUID) | 是 | 本次请求唯一标识，重试时会生成新 UUID |
+| `action` | string | 是 | 操作类型：`device_status` / `create` / `status` / `cancel` / `cancel_pending` / `device_alarms` / `alarms` / `images` |
+| `expiresAt` | integer | 是 | 请求过期时间戳（Unix **毫秒**） |
+
+**上行回执公共字段（`replies`）：**
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `requestId` | string (UUID) | 是 | **原样回传**下行请求中的 `requestId`，平台按 `(deviceId, requestId)` 匹配 |
+| `status` | string | 除 `device_status` 外必填 | 业务回执状态字符串（各接口具体枚举见第 4 节） |
+| `reason` | string | 否 | 拒绝、失败或取消的可读说明，供前端展示与审计留痕 |
+
+### 3.2 超时、时效校验与幂等要求
+
+| 机制 | 平台侧行为 | 网关侧要求 |
+| --- | --- | --- |
+| **超时时间** | `device_status` 只读查询默认 **2000 ms**（超时重试 1 次，缓存 2000 ms）；下发前复查 `device_status` 与其余接口默认 **4000 ms**；打断等待停止上限 **8000 ms** | 建议在 **1 秒内**返回状态回执；所有操作尽量在 `expiresAt` 之前响应 |
+| **时效校验** | 每次下发均附带 `expiresAt` | 执行写操作前校验 `Date.now() > expiresAt`；若已过期应拒绝执行并返回 `status: "rejected"` 及 `reason` |
+| **`requestId` 去重** | 每次重试会换新 `requestId` | 收到相同 `requestId` 应返回缓存的原回执，不重复执行 |
+| **`run_id` 持久幂等（MUST）** | 单次下发与定时下发均携带 `run_id`（UUID）；定时重试复用同一 `run_id` | 同一 `run_id` 对应同一次任务，**网关重启后仍应去重**，重复收到时返回该任务当前状态与原 `taskId` |
+| **时间格式（MUST）** | 统一使用带时区的 ISO 8601 字符串（如 `2026-11-27T15:00:00+08:00` 或 UTC `...Z`） | 回传 `started_at` 等时间字段须带时区偏移或 `Z`；建议网关启用 NTP 时钟同步 |
+| **检测能力枚举（MUST）** | 见下表 | 与平台保持一致（如现场词表不同可由平台在适配层映射） |
+
+**检测类型编码表：**
+
+| 编码 | 含义 |
+| --- | --- |
+| `window` | 开关窗检测 |
+| `leaves` | 落叶检测 |
+| `crowd` | 人员聚集检测 |
+| `fire` | 火情检测 |
+| `smoke` | 烟雾检测 / 烟雾报警 |
+
+---
+
+## 4. 同步请求-回执接口详述
+
+### 4.1 `device_status` — 查询设备状态与任务快照（MUST · 首项验收）
+
+- **Topic**：请求 `inspection/v1/{deviceId}/requests`（QoS 1） → 回执 `inspection/v1/{deviceId}/replies`（QoS 1）
+- **用途**：实时读取设备状态、电量、当前执行中任务及待执行队列。平台用于对话状态查询与下发前冲突判断。
+
+**请求报文：**
 ```json
-{"deviceState":"busy","currentTask":{"taskId":"external-01","status":"running"}}
+{
+  "requestId": "d773c17b-b028-448c-8bf4-fbdecacaba64",
+  "action": "device_status",
+  "expiresAt": 1893456002000
+}
 ```
 
-设备确认空闲且没有当前任务：
+**回执顶层字段（推荐标准 `snake_case`，平台同时兼容 `camelCase` 别名）：**
 
+| 字段（兼容别名） | 类型 / 枚举 | 等级 | 说明与三态约定 |
+| --- | --- | --- | --- |
+| `requestId` | string | MUST | 原样回传请求 ID |
+| `state` (`deviceState`) | `"idle"` \| `"busy"` \| `"returning"` \| `"charging"` | MUST | `idle` 空闲、`busy` 任务中、`returning` 返航中、`charging` 充电中。<br>**缺失或非上述枚举时，平台将阻止移动巡检下发** |
+| `battery` (`batteryPercent`) | number (`0`–`100`) | SHOULD | 当前电量百分比；获取不到时省略该字段 |
+| `current_task` (`currentTask`) | object \| `null` \| 省略 | MUST | **严格三态**：对象 = 正在执行的任务；`null` = 明确无任务；省略 = 无法判断 |
+| `pending_tasks` (`pendingTasks`) | object[] \| `[]` \| 省略 | SHOULD | **严格三态**：非空数组 = 按顺序排列的待执行队列；`[]`（或 `null`）= 队列明确为空；省略 = 无法获取 |
+| `position` | object | MAY | 当前位置，支持 `{"label":"东门"}` 或 `{"lat":39.102,"lng":117.102}` |
+
+**任务对象字段（`current_task` 与 `pending_tasks[]` 共用）：**
+
+| 字段（兼容别名） | 类型 / 枚举 | 等级 | 说明 |
+| --- | --- | --- | --- |
+| `device_task_id` (`taskId`) | string（1–256 字符） | MUST | 设备侧任务唯一标识，**全生命周期不变**，用于后续查询与取消 |
+| `platform_run_id` (`runId`) | string（1–256 字符） | MUST | 平台下发时传入的 `run_id`，**原样回传**，用于平台精确对账；外部任务可省略 |
+| `origin` | `"platform"` \| `"external"` \| `"schedule"` | SHOULD | 任务来源：本平台单次 / 其他系统外部任务 / 本平台定时任务 |
+| `name` (`taskName`) | string | SHOULD | 任务可读名称 |
+| `priority` | `"low"` \| `"normal"` \| `"high"` | SHOULD | 优先级（`low < normal < high`）；用于下发前冲突决策 |
+| `status` | `"queued"` \| `"running"` \| `"paused"` \| `"cancelling"` | SHOULD | 当前任务状态 |
+| `progress` | number (`0`–`100`) | MAY | 当前执行进度百分比 |
+| `started_at` (`startedAt`) | string (ISO 8601 + 时区) | MAY | 任务实际开始时间 |
+| `route_points` (`routePoints`) | `Array<{name, detection?}>` | MAY | 按执行顺序的点位列表，`name` 必填，`detection` 可选 |
+
+**回执样例（空闲且无任务）：**
 ```json
-{"state":"idle","current_task":null,"pending_tasks":[]}
+{
+  "requestId": "d773c17b-b028-448c-8bf4-fbdecacaba64",
+  "state": "idle",
+  "battery": 86,
+  "current_task": null,
+  "pending_tasks": []
+}
 ```
 
-只回空闲状态，未提供任务字段：
-
+**回执样例（任务中，带当前任务与排队任务）：**
 ```json
-{"state":"idle"}
+{
+  "requestId": "d773c17b-b028-448c-8bf4-fbdecacaba64",
+  "state": "busy",
+  "battery": 72,
+  "current_task": {
+    "device_task_id": "gw-task-101",
+    "platform_run_id": "c12ecf70-6f2f-4d1c-a9ce-08cd7758a479",
+    "origin": "platform",
+    "name": "东区巡检",
+    "priority": "normal",
+    "status": "running",
+    "progress": 45,
+    "started_at": "2026-11-27T09:10:00+08:00",
+    "route_points": [
+      { "name": "转角咖啡", "detection": "window" },
+      { "name": "东门", "detection": "leaves" }
+    ]
+  },
+  "pending_tasks": [
+    {
+      "device_task_id": "gw-task-102",
+      "platform_run_id": "8a4f1b2e-9c12-4e7a-a100-55d2f18a9012",
+      "origin": "platform",
+      "priority": "low",
+      "status": "queued"
+    }
+  ]
+}
 ```
 
-空闲但有待执行任务：
+---
 
+### 4.2 `create` — 下发巡检任务（MUST）
+
+- **Topic**：请求 `inspection/v1/{deviceId}/requests`（**QoS 0**） → 回执 `inspection/v1/{deviceId}/replies`（QoS 1）
+- **用途**：下发单次立即/预约任务，或定时巡检提前 1 天下发的某次 Run。
+
+**请求字段：**
+
+| 字段 | 类型 / 枚举 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `requestId` / `action` / `expiresAt` | 公共信封 | 是 | `action` 为 `"create"` |
+| `run_id` | string (UUID) | 是 | 平台生成的运行级幂等与对账标识 |
+| `run_kind` | `"one_off"` | 单次任务带 | 单次任务固定传 `"one_off"`；定时巡检任务省略此字段 |
+| `points` | `Array<Point>`（非空有序） | 是 | 巡检点位有序列表，机器狗按数组顺序巡检：<br>`pointId`（string，平台点位编号）、`lat`（number，纬度 ±90）、`lng`（number，经度 ±180）、`detection`（string，该站检测编码） |
+| `startAt` | string (ISO 8601 + 时区) | 是 | 计划开始时间。立即执行时为下发当前时刻；预约/定时任务为未来时刻 |
+| `count` | integer (`1`–`20`) | 是 | 执行次数，默认 `1` |
+| `priority` | `"low"` \| `"normal"` \| `"high"` | 是 | 任务优先级，默认 `"normal"` |
+
+**请求样例（单次多点巡检）：**
 ```json
-{"state":"idle","current_task":null,"pending_tasks":[{"device_task_id":"dog-task-02","platform_run_id":"c12ecf70-6f2f-4d1c-a9ce-08cd7758a479","status":"queued","origin":"platform","priority":"normal"}]}
+{
+  "requestId": "2b57790c-0047-4f26-a632-6de9112117da",
+  "action": "create",
+  "expiresAt": 1893456004000,
+  "run_id": "c12ecf70-6f2f-4d1c-a9ce-08cd7758a479",
+  "run_kind": "one_off",
+  "points": [
+    { "pointId": "p1", "lat": 39.101, "lng": 117.101, "detection": "window" },
+    { "pointId": "p2", "lat": 39.102, "lng": 117.102, "detection": "leaves" }
+  ],
+  "startAt": "2026-11-27T15:00:00+08:00",
+  "count": 1,
+  "priority": "normal"
+}
 ```
 
-单次预约下发及三种实际回执。running 表示开始执行，抢占是否发生需要单独约定。
+**回执字段：**
 
+| 字段 | 类型 / 枚举 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `requestId` | string | 是 | 原样回传 |
+| `status` | string | 是 | 接受：`accepted` / `queued` / `running`（亦兼容直接回终态 `completed` / `canceled` / `failed`；定时还支持 `skipped` / `cancelled` / `conflict_cancelled`）；拒绝：`rejected` |
+| `taskId` | string（1–256 字符） | 接受时必填 | 设备生成的稳定任务标识（单次任务缺失 `taskId` 将被平台标为“回执待核实”） |
+| `run_id` | string (UUID) | 推荐（定时必填） | 原样回传请求中的 `run_id`（定时下发要求回传 `run_id` 与请求一致） |
+| `reason` | string | 拒绝时推荐 | 拒绝原因（如 `"点位不可达"`、`"命令已过期"`） |
+| `results` | `string[]` | 否 | 若同步完成可附每站结果摘要 |
+
+**回执样例：**
 ```json
-{"requestId":"2b57790c-0047-4f26-a632-6de9112117da","action":"create","expiresAt":1794570004000,"run_kind":"one_off","run_id":"c12ecf70-6f2f-4d1c-a9ce-08cd7758a479","points":[{"pointId":"p2","lat":39.102,"lng":117.102,"detection":"leaves"}],"startAt":"2026-11-13T15:00:00Z","count":1,"priority":"normal"}
+// 接受并排队
+{"requestId":"2b57790c-0047-4f26-a632-6de9112117da","taskId":"gw-task-201","run_id":"c12ecf70-6f2f-4d1c-a9ce-08cd7758a479","status":"queued"}
+
+// 立即开始执行
+{"requestId":"2b57790c-0047-4f26-a632-6de9112117da","taskId":"gw-task-201","run_id":"c12ecf70-6f2f-4d1c-a9ce-08cd7758a479","status":"running"}
+
+// 业务拒绝
+{"requestId":"2b57790c-0047-4f26-a632-6de9112117da","status":"rejected","reason":"目标点位不在当前地图范围内"}
 ```
 
-```json
-[
-  {"taskId":"dog-task-02","run_id":"c12ecf70-6f2f-4d1c-a9ce-08cd7758a479","status":"queued"},
-  {"taskId":"dog-task-02","run_id":"c12ecf70-6f2f-4d1c-a9ce-08cd7758a479","status":"running"},
-  {"status":"rejected","reason":"缺少点位"}
-]
-```
+---
 
-取消当前任务及三种回执。unknown 在模拟器中可表示设备无此任务；真实协议需给出可区分的回执。
+### 4.3 `status` — 查询指定任务状态与进度（MUST）
 
-```json
-{"requestId":"300ad7a2-d53c-447f-90ad-7e0fbc53e744","action":"cancel","expiresAt":1794570004000,"taskId":"dog-task-02"}
-```
+- **Topic**：请求 `inspection/v1/{deviceId}/requests`（QoS 1） → 回执 `inspection/v1/{deviceId}/replies`（QoS 1）
+- **用途**：按 `taskId` 查询非终态单次任务的实时状态/进度，或按 `run_id` 核对定时 Run 结果。
+
+**请求字段：**
+- 公共信封 + `taskId`（string，必填）；定时核对时同时携带 `run_id`（与 `taskId` 同值）。
 
 ```json
-[
-  {"status":"canceled"},
-  {"status":"completed"},
-  {"status":"unknown"}
-]
+{
+  "requestId": "9f11a2c4-1122-4a9b-8f30-776543210001",
+  "action": "status",
+  "expiresAt": 1893456004000,
+  "taskId": "gw-task-201"
+}
 ```
 
-取消待执行定时任务及三个状态。模拟器没有单独的「不存在」回执。
+**回执字段：**
+
+| 字段 | 类型 / 枚举 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `requestId` | string | 是 | 原样回传 |
+| `status` | string | 是 | `queued` / `accepted` / `running` / `completed` / `canceled`（兼容 `cancelled`）/ `failed` / `skipped` / `unknown`（设备查无此任务） |
+| `run_id` | string | 定时核对必填 | 原样回传对应 `run_id` |
+| `progress` | number (`0`–`100`) 或 string | 否 | 进度百分比或简短进度文本 |
+| `results` | `string[]` | 否 | 已完成点位的检测结果文本列表（每站一条） |
+| `reason` | string | 否 | 失败、取消或跳过的原因说明 |
 
 ```json
-{"action":"cancel_pending","run_id":"c12ecf70-6f2f-4d1c-a9ce-08cd7758a479"}
+{
+  "requestId": "9f11a2c4-1122-4a9b-8f30-776543210001",
+  "run_id": "c12ecf70-6f2f-4d1c-a9ce-08cd7758a479",
+  "status": "running",
+  "progress": 50,
+  "results": ["第 1 站 转角咖啡：窗户已关闭"]
+}
 ```
 
+---
+
+### 4.4 `cancel` — 取消 / 打断任务（MUST）
+
+- **Topic**：请求 `inspection/v1/{deviceId}/requests`（**QoS 0**） → 回执 `inspection/v1/{deviceId}/replies`（QoS 1）
+- **用途**：取消指定排队中/运行中的任务；当用户确认“打断当前任务并执行新任务”时，平台也先调用此接口停止旧任务。
+
+> 说明：`interrupt` 仅为预留动作名，当前正式确认打断链路统一调用 `cancel`。
+
+**请求报文：**
 ```json
-[
-  {"run_id":"c12ecf70-6f2f-4d1c-a9ce-08cd7758a479","status":"cancelled"},
-  {"run_id":"c12ecf70-6f2f-4d1c-a9ce-08cd7758a479","status":"already_started"},
-  {"run_id":"c12ecf70-6f2f-4d1c-a9ce-08cd7758a479","status":"completed"}
-]
+{
+  "requestId": "300ad7a2-d53c-447f-90ad-7e0fbc53e744",
+  "action": "cancel",
+  "expiresAt": 1893456004000,
+  "taskId": "gw-task-201"
+}
 ```
+
+**回执状态语义（请严格区分）：**
+
+| `status` 取值 | 业务含义 | 平台后续行为 |
+| --- | --- | --- |
+| `canceled` / `cancelled` | **已确认停止** | 更新任务为已取消；若为打断流程，立即继续下发新任务 |
+| `accepted` / `pending` / `canceling` / `cancelling` | 已接收取消请求，**尚未确认停止** | 标为“取消待确认”；若为打断流程，平台在 **8 秒内**轮询 `device_status` 直到 `state === "idle"` 才下发新任务，超时则中止新任务下发 |
+| `completed` / `failed` | 任务已结束 | 更新任务终态；若为打断流程，视原任务未按打断确认停止并提示用户 |
+| `running` / `queued` | 任务仍在运行或排队 | 保持非终态并提示用户 |
+| `rejected` | 拒绝取消（如不允许取消外部任务或急停受限） | 提示拒绝及 `reason`，不继续下发 |
+| `unknown` | 设备查无此任务或状态不明 | 标为“取消结果待核实”，不继续下发 |
+
+```json
+{"requestId":"300ad7a2-d53c-447f-90ad-7e0fbc53e744","status":"canceled"}
+```
+
+---
+
+### 4.5 `cancel_pending` — 取消待执行定时 Run（启用定时协议时 MUST）
+
+- **Topic**：请求 `inspection/v1/{deviceId}/requests`（**QoS 0**） → 回执 `inspection/v1/{deviceId}/replies`（QoS 1）
+- **用途**：用户修改、暂停或删除定时规则时，撤销已提前下发但尚未到点执行的定时任务。仅在平台开启 `SCHEDULE_DEVICE_PROTOCOL=run-id-v1` 后使用。
+
+**请求报文：**
+```json
+{
+  "requestId": "5a9e1120-8833-4a12-9012-abcdef123456",
+  "action": "cancel_pending",
+  "expiresAt": 1893456004000,
+  "run_id": "f11506fd-8c90-4c95-b5d3-12667943c9f0"
+}
+```
+
+**回执字段：**
+- `requestId`（原样回传）、`run_id`（**原样回传**，必填）、`status`（`cancelled` / `canceled` 已撤销；`already_started` 已开始执行；`completed` 已完成；`rejected` 拒绝）、可选 `reason`。
+
+```json
+{"requestId":"5a9e1120-8833-4a12-9012-abcdef123456","run_id":"f11506fd-8c90-4c95-b5d3-12667943c9f0","status":"cancelled"}
+```
+
+---
+
+### 4.6 `device_alarms` — 查询设备级告警（SHOULD）
+
+- **Topic**：请求 `inspection/v1/{deviceId}/requests`（QoS 1） → 回执 `inspection/v1/{deviceId}/replies`（QoS 1）
+- **请求报文：** 仅公共信封，`action: "device_alarms"`。
+- **回执字段：** `requestId`、`status`（如 `"ok"`）、`alarms`（`string[]`，无告警返回 `[]`；设备无法提供告警数据时可省略 `alarms` 或返回非数组，平台将如实提示“未提供可查询的告警数据”）。
+
+```json
+{"requestId":"a1b2c3d4-0001-4000-8000-000000000001","status":"ok","alarms":[]}
+```
+
+---
+
+### 4.7 `alarms` — 查询指定任务告警（MAY）
+
+- **Topic**：请求 `inspection/v1/{deviceId}/requests`（QoS 1） → 回执 `inspection/v1/{deviceId}/replies`（QoS 1）
+- **请求字段：** 公共信封 + `taskId`。
+- **回执字段：** `requestId`、`status`（任务状态或 `"unknown"`）、`alarms`（`string[]`）。只有明确返回 `[]` 时平台才答复“暂无告警”。
+
+```json
+{"requestId":"a1b2c3d4-0002-4000-8000-000000000002","status":"completed","alarms":["仓库发现疑似明火（09:12）"]}
+```
+
+---
+
+### 4.8 `images` — 获取指定任务抓拍图片（MAY）
+
+- **Topic**：请求 `inspection/v1/{deviceId}/requests`（QoS 1） → 回执 `inspection/v1/{deviceId}/replies`（QoS 1）
+- **请求字段：** 公共信封 + `taskId` + `limit`（整数 `1`–`50`，用户未指定张数时平台默认传 `1`，期望返回**最近拍摄的 `limit` 张**，按时间倒序）。
+
+```json
+{
+  "requestId": "a1b2c3d4-0003-4000-8000-000000000003",
+  "action": "images",
+  "expiresAt": 1893456004000,
+  "taskId": "gw-task-201",
+  "limit": 3
+}
+```
+
+**回执字段：**
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `requestId` | string | 是 | 原样回传 |
+| `status` | string | 是 | 任务状态或 `"unknown"` |
+| `images` | `Array<{url, label?}>` | 是 | 图片数组；`url` 须为前端可访问的 `https://` 或 `http://` 地址（如带短时签名的对象存储 URL），`label` 为可选说明文字 |
+| `total` | integer | 推荐 | 该任务截至目前已拍摄的总张数；当用户要求数量大于实际张数时，平台据此提示“当前共拍摄 N 张，已返回全部可用图片” |
+
+```json
+{
+  "requestId": "a1b2c3d4-0003-4000-8000-000000000003",
+  "status": "completed",
+  "total": 2,
+  "images": [
+    { "url": "https://oss.example.com/patrol/gw-task-201/2.jpg?sig=...", "label": "东门 09:15" },
+    { "url": "https://oss.example.com/patrol/gw-task-201/1.jpg?sig=...", "label": "转角咖啡 09:11" }
+  ]
+}
+```
+
+---
+
+## 5. 异步主动上报事件
+
+主动事件为网关单向发布（**QoS 1，`retain = false`**），平台在启用对应开关后实时消费并推送前端：
+
+### 5.1 单次任务事件（`inspection/v1/{deviceId}/task-events`）
+
+平台通过 `TASK_DEVICE_PROTOCOL=task-id-v1` 开启。用于实时推送单次任务的执行中、完成、取消、失败及检测结果。
+
+| 字段 | 类型 / 枚举 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `taskId` | string（1–256 字符） | 是 | 与 `create` 回执一致的设备任务 ID |
+| `status` | `"queued"` \| `"accepted"` \| `"running"` \| `"completed"` \| `"canceled"` \| `"cancelled"` \| `"failed"` | 是 | 当前状态（平台具备状态单调保护，迟到的旧事件不会覆盖已终态任务） |
+| `run_id` | string (UUID) | 推荐 | 原样回传平台下发时的 `run_id`，用于扩展对账 |
+| `reason` | string | 否 | 失败或被抢占/取消的原因 |
+| `results` | `string[]` | 完成时推荐 | 各点位检测结果文本数组 |
+
+```json
+{
+  "taskId": "gw-task-201",
+  "run_id": "c12ecf70-6f2f-4d1c-a9ce-08cd7758a479",
+  "status": "completed",
+  "results": [
+    "第 1 站 转角咖啡：开关窗检测正常",
+    "第 2 站 东门：发现少量落叶"
+  ]
+}
+```
+
+### 5.2 定时运行事件（`inspection/v1/{deviceId}/run-events`）
+
+平台通过 `SCHEDULE_DEVICE_PROTOCOL=run-id-v1` 开启。按 `run_id` 关联到具体的定时计划实例。
+
+| 字段 | 类型 / 枚举 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `run_id` | string (UUID) | 是 | 平台下发时分配的 UUID |
+| `status` | `"running"` \| `"completed"` \| `"skipped"` \| `"failed"` \| `"canceled"` \| `"cancelled"` \| `"conflict_cancelled"` | 是 | 运行状态 |
+| `reason` | string | 否 | 跳过、失败或冲突取消的原因（如 `"电量低于阈值"`、`"目标点不可达"`） |
+
+```json
+{
+  "run_id": "f11506fd-8c90-4c95-b5d3-12667943c9f0",
+  "status": "skipped",
+  "reason": "执行前电量不足"
+}
+```
+
+---
+
+## 6. 关键业务交互流程
+
+### 6.1 单次任务下发与优先级打断流程
+
+1. 平台生成人工确认卡片前，先发一次 `device_status` 获取设备实时状态与当前任务优先级。
+2. 用户点击确认按钮后，平台**绕过缓存**再次发 `device_status` 复查；若设备状态、正在运行的 `device_task_id` 或其 `priority` 发生变化，平台刷新卡片要求用户重新确认，不直接下发。
+3. **直接下发**：调用 `create`（带 `run_id`、`run_kind: "one_off"`），由机器狗按优先级排队或调度；若回执超时，平台进入“待核实”状态，不自动重发。
+4. **用户显式选择打断**：
+   - 平台先对旧 `device_task_id` 调用 `cancel`；
+   - 若回执 `canceled`/`cancelled`，立即调用 `create` 提交新任务；
+   - 若回执 `accepted`/`pending`/`cancelling`，平台在 8 秒内轮询 `device_status`，确认 `state === "idle"` 后再调用 `create`；
+   - 若取消被拒或 8 秒内未确认空闲，**终止本次新任务下发**并向用户反馈。
+
+### 6.2 定时任务提前下发与改版流程（启用定时协议时）
+
+1. 平台按站点时区，在计划执行日期**前一日同一时间**生成固定 `run_id` 并调用 `create`（不带 `run_kind`），失败最多重试 5 次（间隔 5 分钟，复用同一 `run_id`）。
+2. 修改/暂停/删除定时规则时，平台对尚未到点的 Run 调用 `cancel_pending`；只有收到 `cancelled` 后才生成替代 Run，收到 `already_started`/`completed` 则保留原执行结果不重复下发。
+3. 计划时间到达后，平台监听 `run-events` 并按 `status(taskId=run_id, run_id=run_id)` 核对终态，超时 30 分钟仍无法核对则标记状态未知并告警。
+
+---
+
+## 7. 现场点位资料清单（需机器狗侧提供）
+
+现场正式库的点位表初始为空。在进行移动巡检联调前，请机器狗侧提供以下现场点位资料，以便导入平台配置并完成双方坐标/能力核对：
+
+| 字段 | 说明 | 示例 |
+| --- | --- | --- |
+| 点位编号 / ID | 稳定唯一编号 | `p1` / `1号点` |
+| 标准名称 | 业务展示名称 | `转角咖啡` |
+| 常用别名 | 便于口语匹配（可选） | `咖啡店、咖啡厅、一号点` |
+| 所属区域 | 区域分组名称 | `东区` |
+| 坐标与坐标系 | 经纬度或局部地图坐标、**明确坐标系（WGS-84 / GCJ-02 / 局部建图坐标）、楼层及地图版本** | `lat: 39.101, lng: 117.101`（坐标系待确认） |
+| 支持的检测能力 | 每个点位固定支持的检测编码 | `window`（开关窗） |
+| 报警方式 | 该点位触发异常时的告警机制（可选） | 语音播报 / 平台推送 |
+| 可达设备范围 | 哪些 `deviceId` 可执行该点位 | `["dog-001"]` |
+| 默认巡检路线顺序 | 预设默认路线的点位排列顺序 | `p1 → p2 → ... → p8` |
+
+---
+
+## 8. 分阶段联调验收步骤
+
+1. **阶段一 · TLS 连接与权限核对**
+   - 网关使用 `tjgd-mqtt-ca.crt` + `gateway-01` + `Client ID: robotdog-master` 连接 `47.93.132.27:8883`（MQTT 5.0），订阅 `inspection/v1/dog-001/requests`（QoS 1）。
+   - 平台侧在 EMQX 确认客户端在线与订阅主题无误。
+2. **阶段二 · 只读状态查询验收（`device_status`）**
+   - 平台发起 `device_status`，网关在 `inspection/v1/dog-001/replies` 回传同 `requestId` 的真实状态、电量、当前任务与队列。
+   - 双方核对收发原始 JSON、页面展示及实体机器狗真实状态。
+3. **阶段三 · 单次任务全链路验收（`create` / `status` / `cancel` / `task-events`）**
+   - 完成第 7 节现场点位与坐标系核对后，依次验证：空闲立即下发、多点顺序执行、不支持能力拦截、忙碌优先级打断、任务进度查询、取消任务、`task-events` 终态上报、过期请求拒绝及 `run_id` 重试幂等。
+4. **阶段四 · 告警、图片与定时任务验收（按实际开放能力）**
+   - 依次验收 `device_alarms`、`alarms`、`images`（默认 1 张及超量返回 `total`）。
+   - 确认支持提前预约、时钟同步、`run_id` 持久化幂等与 `cancel_pending`/`run-events` 后，平台开启 `SCHEDULE_DEVICE_PROTOCOL=run-id-v1` 联合验收。
+
+---
+
+## 9. 联调前待机器狗侧确认清单
+
+请机器狗侧工程师在联调前填写下表并附实际报文样例（如有字段名或枚举差异，平台可在适配层兼容，请在答复中注明）：
+
+| 编号 | 待确认事项 | 平台当前默认假设 | 机器狗侧答复 |
+| --- | --- | --- | --- |
+| Q-01 | `state` 四种状态（`idle`/`busy`/`returning`/`charging`）的判定边界，是否存在其他状态值？ | 仅识别 4 种；未知状态阻止移动下发 | |
+| Q-02 | `device_status` 能否同时返回 `current_task` 与 `pending_tasks`，并按 `null` / `[]` / 省略区分三态？ | 严格按三态解析 | |
+| Q-03 | `device_task_id` 是否全生命周期不变？平台传入的 `run_id` 能否在回执、快照、查询和事件中原样回传？ | 依赖 `device_task_id` 操作、依赖 `run_id` 精确对账 | |
+| Q-04 | `create` 的 `run_id` 去重能否持久化（网关重启后仍防重复执行），保留时长多久？ | 要求持久幂等 | |
+| Q-05 | 导航坐标采用何种坐标系（WGS-84 / GCJ-02 / 机载局部坐标）？是否需传楼层、地图版本，或改用内置点位编号？ | 当前按 `lat`/`lng` + `pointId` 下发 | |
+| Q-06 | 是否支持 `create` 传多点位及逐点 `detection`？`count`（执行次数）与 `priority`（排队/抢占）实际支持到什么程度？ | 传有序 `points`、`count`、`priority` | |
+| Q-07 | `cancel` 是否允许取消非本平台发起的外部任务？取消回执如何区分“已停 / 取消中 / 已结束 / 不存在 / 拒绝”？ | 按第 4.4 节枚举区分 | |
+| Q-08 | `task-events` / `run-events` 主动上报是否支持？断线重连后是否会补报未送达事件？ | 支持事件则开启协议开关，否则以查询降级 | |
+| Q-09 | 是否支持提前 1 天下发带时区 `startAt` 的定时任务及 `cancel_pending`？设备时钟是否走 NTP？ | 定时协议开启前须确认 | |
+| Q-10 | `device_alarms` / `alarms` / `images` 哪些接口可开放？图片 URL 是否为公网或内网 HTTP(S) 可直接加载地址及鉴权方式？ | 缺失接口按“设备未提供”降级展示 | |
