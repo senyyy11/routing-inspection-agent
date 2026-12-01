@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createRequestManager } from '../backend/request-manager.js';
-import { createConversations } from '../backend/conversations.js';
-import { createAgent } from '../core/agent.js';
+import { createRequestManager } from '../harness/request-manager.js';
+import { createConversations } from '../backend/chat-service.js';
+import { createAgent } from '../agent/pipeline.js';
 import { catalog } from '../backend/catalog.js';
 
 function deferred() {

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { handle } from '../core/workflow.js';
+import { handle } from '../agent/draft/workflow.js';
 import { catalog } from '../backend/catalog.js';
-import { taskTools } from '../backend/task-tools.js';
-import { DeviceError } from '../backend/device.js';
-import { executeConfirmation, issueConfirmation } from '../backend/operations.js';
-import { createAgent } from '../core/agent.js';
+import { taskTools } from '../harness/task-tools.js';
+import { DeviceError } from '../backend/protocol/adapter.js';
+import { executeConfirmation, issueConfirmation } from '../harness/confirmation-guard.js';
+import { createAgent } from '../agent/pipeline.js';
 
 const checkpoints = {
   saveOperation: async () => {}, checkpointDispatch: async (_session, _command, _summary, id) => id,

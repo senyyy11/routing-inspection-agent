@@ -1,5 +1,5 @@
-import { createAgent } from '../core/agent.js';
-import { createInterpreter } from '../model/interpret.js';
+import { createAgent } from '../agent/pipeline.js';
+import { createInterpreter } from '../llm/chat-client.js';
 import { catalog as defaultCatalog } from '../backend/catalog.js';
 
 export async function replayTurn(record) {

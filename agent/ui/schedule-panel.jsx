@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { RouteStops } from './route-stops.jsx';
-import { inspectionSkill, priorityLabel, priorityLabels as priorities } from '../core/inspection-skill.js';
-import { scheduleRunLabels } from '../core/task-state.js';
+import { inspectionSkill, priorityLabel, priorityLabels as priorities } from '../agent/inspection-skill.js';
+import { scheduleRunLabels } from '../agent/task-state.js';
 
 const states = { ...scheduleRunLabels, failed: '失败' };
 
@@ -29,7 +29,8 @@ export function ScheduleSummary({ details, route }) {
       <dt>有效期</dt><dd>{details.startsOn} 起 · {details.endsOn ? '至 ' + details.endsOn : '直到手动取消'}</dd>
       <dt>参数</dt><dd>{details.count} 次 · {priorityLabel(details.priority, details.priority_source)}</dd>
     </dl>
-    <p>任务将提前一天下发，具体执行时间及冲突处理由设备决定。</p>
+    <p>{details.isDaily ? '每日任务将在规则生效时一次性下发至设备，由设备每日自动执行（后续不每日重算路线）。'
+      : '任务将提前一天逐次下发至设备，每次执行记录将归档至本规则任务数据区；具体执行时间及冲突处理由设备决定。'}</p>
     {details.dynamicRoute && <p>此范围内新增的点位将自动加入巡检。</p>}
     {details.notices?.map((notice, index) => <p className="proposal-hint" key={index}>{notice.text}</p>)}
   </>;
@@ -101,7 +102,11 @@ function RunList({ runs, timeZone }) {
     {run.route_snapshot && <div>本次点位 {run.route_snapshot.points.map(point => point.name).join(' → ') || '无'}</div>}
     {run.route_snapshot?.notices.map((notice, index) => <div key={index}>{notice.text}</div>)}
     {run.late_result && <small> · 迟到回报 {states[run.late_result.state] ?? run.late_result.state}
-      {run.late_result.reason && ' · ' + run.late_result.reason}</small>}</>;
+      {run.late_result.reason && ' · ' + run.late_result.reason}</small>}
+    {run.device_task_id && <small> · 任务 {run.device_task_id}</small>}
+    {Number.isFinite(run.progress) && <small> · 进度 {run.progress}%</small>}
+    {run.results?.length > 0 && <div>结果 {run.results.join('；')}</div>}
+    {run.alarms?.length > 0 && <div>告警 {run.alarms.join('；')}</div>}</>;
   return <ul>{[...groups].map(([key, [latest, ...old]]) => <li key={key}>
     <div>{detail(latest)}</div>
     {old.length > 0 && <details><summary>历史版本（{old.length}）</summary>
@@ -180,19 +185,23 @@ export function SchedulePanel({ catalog, deviceId, onClose }) {
       <div className="schedule-rules">{data.schedules.map(rule => <article key={rule.id}>
         <strong>{catalog.devices.find(device => device.id === rule.device_id)?.name ?? rule.device_id}</strong>
         <div>{rule.config.timing.label} · {states[rule.state]} · v{rule.version}</div>
+        <small>{rule.is_daily ? `设备每日自动执行 · 任务 ${rule.device_task_id ?? '—'}${rule.device_sync_state ? ' · ' + rule.device_sync_state : ''}` : '平台提前一天下发'}</small>
         <small>有效期 {rule.config.timing.startsOn} 至 {rule.config.timing.endsOn ?? '手动取消'}</small>
         <div>下次计划 {formatTime(rule.nextExecutionAt, rule.config.timing.timeZone)}</div>
         <div>当前点位 {rule.currentPoints?.join(' → ') || '无'}</div>
         {rule.latestRouteChange && <small>最近一次变化 · {rule.latestRouteChange.text}</small>}
         <footer>
           <button onClick={() => { setRuns([]); setSelected(rule); }}>执行历史</button>
+          {rule.state === 'active' && <button disabled={busy || !data.enabled} onClick={() => {
+            if (window.confirm('仅取消今天的这一次巡检，明天及后续照常执行？')) void act(() => request('/api/schedules/' + rule.id + '/skip', {}));
+          }}>取消今日本次</button>}
           {rule.state !== 'deleted' && <button disabled={busy || !data.enabled || rule.state === 'updating'}
             onClick={() => { setEditor(rule); setPreview(null); }}>修改</button>}
           {['active', 'updating', 'paused'].includes(rule.state) && <button disabled={busy || !data.enabled}
             onClick={() => act(() => request('/api/schedules/' + rule.id + (rule.state === 'paused' ? '/resume' : '/pause'), {}))}>
             {rule.state === 'paused' ? '启用' : '暂停'}</button>}
           {rule.state !== 'deleted' && <button disabled={busy || !data.enabled} onClick={() => {
-            if (window.confirm('删除这条规则并请求取消尚未执行的任务？')) void act(() => request('/api/schedules/' + rule.id + '/delete', {}));
+            if (window.confirm('彻底取消并删除整条定时规则，以后不再执行？')) void act(() => request('/api/schedules/' + rule.id + '/delete', {}));
           }}>删除</button>}
         </footer>
       </article>)}</div>

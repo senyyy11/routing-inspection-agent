@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import { conversationEvents } from './events.js';
+import { conversationEvents } from './sse.js';
 import { serveTaskEvents } from './task-stream.js';
 
 const assets = new Map([
@@ -35,10 +35,11 @@ async function readBody(request) {
   }
 }
 
-export function createHttpServer(conversations, isReady, schedules) {
+export function createHttpServer(conversations, isReady, schedules, { metrics, devRebuildUi } = {}) {
   let browserBundle;
   const taskStreams = new Set();
   let draining = false;
+  const shouldRebuildUi = () => devRebuildUi ?? (process.env.DEV_REBUILD_UI === '1');
   const server = createServer({
     headersTimeout: 10000, requestTimeout: 15000, connectionsCheckingInterval: 1000
   }, async (req, res) => {
@@ -78,11 +79,19 @@ export function createHttpServer(conversations, isReady, schedules) {
         res.writeHead(204);
         return res.end();
       }
-      const schedule = pathname.match(/^\/api\/schedules\/([a-f0-9-]+)(?:\/(runs|pause|resume|delete))?$/);
+      const schedule = pathname.match(/^\/api\/schedules\/([a-f0-9-]+)(?:\/(runs|pause|resume|delete|skip))?$/);
       if (schedules && schedule) {
         const [, id, action] = schedule;
-        if (req.method === 'GET' && action === 'runs') return json(200, { runs: await schedules.runs(id) });
+        if (req.method === 'GET' && action === 'runs') {
+          const limit = Number(searchParams.get('limit'));
+          return json(200, { runs: await schedules.runs(id, { ...(Number.isInteger(limit) && limit > 0 && { limit }),
+            from: searchParams.get('from') ?? undefined, to: searchParams.get('to') ?? undefined }) });
+        }
         if (req.method === 'GET' && !action) return json(200, await schedules.get(id));
+        if (req.method === 'POST' && action === 'skip') {
+          const body = await readBody(req);
+          return json(200, await schedules.cancelOccurrence(id, body.date));
+        }
         if (req.method === 'POST' && action && action !== 'runs') {
           await schedules.change(id, action);
           res.writeHead(204);
@@ -94,19 +103,27 @@ export function createHttpServer(conversations, isReady, schedules) {
         const ready = await isReady();
         return json(ready ? 200 : 503, { status: ready ? 'ready' : 'unavailable' });
       }
+      if (req.method === 'GET' && pathname === '/health/metrics') {
+        const remote = req.socket?.remoteAddress;
+        if (remote && !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) {
+          return json(403, { error: '仅允许本机访问指标接口。' });
+        }
+        return json(200, metrics ? metrics.snapshot() : { status: 'disabled' });
+      }
       if (req.method === 'GET' && assets.has(pathname)) {
         const [file, type] = assets.get(pathname);
         return send(200, type, await readFile(new URL(file, import.meta.url)));
       }
       if (req.method === 'GET' && pathname === '/chat.js') {
+        const rebuild = shouldRebuildUi();
         const buildBundle = () => build({ entryPoints: [entry], bundle: true, write: false, jsx: 'automatic',
-          minify: process.env.DEV_REBUILD_UI !== '1', ...(process.env.DEV_REBUILD_UI === '1' && { sourcemap: 'inline' }) })
+          minify: !rebuild, ...(rebuild && { sourcemap: 'inline' }) })
           .then(({ outputFiles }) => {
             const contents = outputFiles[0].contents;
             const etag = '"' + createHash('sha256').update(contents).digest('hex').slice(0, 16) + '"';
             return { contents, etag };
           });
-        const built = process.env.DEV_REBUILD_UI === '1' ? await buildBundle()
+        const built = rebuild ? await buildBundle()
           : await (browserBundle ??= buildBundle().catch(error => { browserBundle = undefined; throw error; }));
         if (req.headers['if-none-match'] === built.etag) {
           res.writeHead(304, { ETag: built.etag, 'Cache-Control': 'no-cache' });
@@ -153,7 +170,7 @@ export function createHttpServer(conversations, isReady, schedules) {
       }
       if (req.method !== 'POST') return json(405, { error: '不支持的请求。' });
       const body = await readBody(req);
-      const result = await conversations.send(id, body, events.stage);
+      const result = await conversations.send(id, body, streaming ? events : events.stage);
       if (streaming) return await events.finish(result);
       return json(200, result);
     } catch (error) {

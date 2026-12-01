@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { ScheduleSummary } from './schedule-panel.jsx';
 import { RouteStops } from './route-stops.jsx';
-import { taskLabels, terminalTask } from '../core/task-state.js';
-import { priorityLabel } from '../core/inspection-skill.js';
+import { taskLabels, terminalTask } from '../agent/task-state.js';
+import { priorityLabel } from '../agent/inspection-skill.js';
 
 export function taskTitle(task) {
   return task.summary?.points?.map(point => point.name).join(' → ') || `任务 ${task.taskId ?? '待核实'}`;

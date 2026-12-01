@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import mqtt from 'mqtt';
-import { requestTopic, replyTopic, runEventTopic, taskEventTopic } from './backend/device.js';
+import { requestTopic, replyTopic, runEventTopic, taskEventTopic } from './backend/protocol/demo-adapter.js';
 
 // DEVICE_STUB: simulated device scheduling, outcomes, alarms and images. No real patrol occurs.
 export async function startDog(url, id, initialState = 'idle', { profile = 'snake', scenario = 'normal' } = {}) {
@@ -89,6 +89,18 @@ export async function startDog(url, id, initialState = 'idle', { profile = 'snak
         return { status: 'interrupted' };
       case 'create': {
         if (!request.points?.length) return { status: 'rejected', reason: '缺少点位' };
+        const provided = request.taskId ?? request.task_id;
+        if (typeof provided === 'string' && provided) {
+          if (tasks.has(provided)) return { taskId: provided, status: tasks.get(provided).status };
+          if (request.is_daily === true) {
+            // Device-native daily task: kept as 'accepted' (never queued) and repeated by the device itself.
+            tasks.set(provided, { ...request, taskId: provided, status: 'accepted', executions: [], skippedDays: new Set() });
+            return { taskId: provided, status: 'accepted' };
+          }
+          tasks.set(provided, { ...request, taskId: provided, status: 'queued' });
+          advance();
+          return { taskId: provided, status: tasks.get(provided).status };
+        }
         const isOneOff = request.run_kind === 'one_off';
         const taskId = isOneOff ? oneOffRuns.get(request.run_id) ?? randomUUID().slice(0, 8) : request.run_id ?? randomUUID().slice(0, 8);
         if (request.run_id && tasks.has(taskId)) return { taskId, run_id: request.run_id, status: tasks.get(taskId).status };
@@ -107,11 +119,19 @@ export async function startDog(url, id, initialState = 'idle', { profile = 'snak
         return { status: 'cancelled', run_id: request.run_id };
       }
       case 'status':
+        if (task?.is_daily) {
+          const limit = Number.isInteger(request.limit) && request.limit >= 1 ? request.limit : 1;
+          return { taskId: task.taskId, status: task.status, executions: task.executions.slice(-limit).reverse() };
+        }
         return task ? { ...(task.run_id && { run_id: task.run_id }), status: task.status, results: task.status === 'completed'
           ? completedResults(task) : [], progress: task.status === 'completed' ? 100 : task.status === 'queued' ? 0
             : task.status === 'running' && Number.isFinite(task.finishAt) ? Math.round((1 - Math.max(0, task.finishAt - Date.now()) / 3000) * 100) : undefined }
           : { status: 'unknown' };
       case 'cancel':
+        if (task?.is_daily && request.cancel_scope === 'once') {
+          task.skippedDays.add(request.date ?? new Date().toISOString().slice(0, 10));
+          return { taskId: task.taskId, status: 'canceled', cancel_scope: 'once' };
+        }
         if (!task || !['queued', 'running'].includes(task.status)) return { status: task?.status ?? 'unknown' };
         task.status = 'canceled';
         if (running === task) { running = null; state = 'idle'; }

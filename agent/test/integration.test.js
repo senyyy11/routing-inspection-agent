@@ -6,10 +6,10 @@ import createBroker from 'aedes';
 import pg from 'pg';
 import { startDemo } from '../demo.js';
 import { parseEvents } from '../ui/stream.js';
-import { openStore } from '../backend/store.js';
-import { openDevice, requestTopic } from '../backend/device.js';
-import { openScheduleStore } from '../backend/schedule-store.js';
-import { scheduleWorker } from '../backend/schedule-worker.js';
+import { openStore } from '../backend/store/store.js';
+import { openDevice, requestTopic } from '../backend/protocol/adapter.js';
+import { openScheduleStore } from '../backend/schedule/schedule-store.js';
+import { scheduleWorker } from '../backend/schedule/schedule-worker.js';
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL;
 test('HTTP, PostgreSQL and MQTT simulated devices work together', { skip: !DATABASE_URL }, async t => {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createAgent } from '../core/agent.js';
-import { createInterpreter } from '../model/interpret.js';
+import { createAgent } from '../agent/pipeline.js';
+import { createInterpreter } from '../llm/chat-client.js';
 import { catalog } from '../backend/catalog.js';
 
 const env = { MODEL_BASE_URL: 'https://example.invalid/api/v1', MODEL_NAME: 'test/model', MODEL_API_KEY: 'fake-key' };

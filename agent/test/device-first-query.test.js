@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createAgent } from '../core/agent.js';
+import { createAgent } from '../agent/pipeline.js';
 import { catalog } from '../backend/catalog.js';
 import { createDeviceQueryService } from '../backend/device-query-service.js';
-import { readQueries } from '../core/readonly-query.js';
-import { dispatchPolicy, readDeviceSnapshot } from '../backend/dispatch-policy.js';
+import { readQueries } from '../agent/query/readonly-query.js';
+import { dispatchPolicy, readDeviceSnapshot } from '../harness/dispatch-policy.js';
 
 const current = { intent: 'query', queries: [{ subject: 'task', ref: { kind: 'current' }, attributes: ['priority'] }] };
 const external = { state: 'busy', current_task: { device_task_id: 'external-task-1', origin: 'external', priority: 'high', status: 'running' } };
@@ -120,4 +120,36 @@ test('dispatch policy uses reported priority and permits explicit interrupt when
   assert.match(policy.hint, /优先级未知/);
   assert.deepEqual(policy.options.map(option => option.choice), ['submit', 'interrupt']);
   assert.deepEqual(dispatchPolicy({ state: 'busy' }, 'immediate', 'normal').options.map(option => option.choice), ['submit']);
+});
+
+test('current device task matches purely by device_task_id and source_id without platform_run_id', async () => {
+  const taskId = 'agt_abcdef1234567890abcdef1234567890';
+  const row = {
+    taskId,
+    status: 'running',
+    summary: {
+      route: { selectors: [{ mode: 'default_route' }] },
+      prioritySnapshot: { priority: 'normal' },
+      points: [{ name: '转角咖啡', skill: '开关窗' }]
+    }
+  };
+  const query = { subject: 'task', ref: { kind: 'current' }, attributes: ['priority', 'route'] };
+  const trace = [];
+  const res = await readQueries([query], {
+    catalog,
+    session: { deviceId: 'dog-001' },
+    tools: {
+      deviceStatus: async () => ({
+        state: 'busy',
+        current_task: { device_task_id: taskId, source_id: 'inspection-agent', status: 'running', name: '早巡' }
+      }),
+      readDeviceTaskMatches: async (_deviceId, ids) => {
+        assert.ok(ids.includes(taskId));
+        return [row];
+      }
+    },
+    trace: (event, detail) => trace.push([event, detail])
+  });
+  assert.match(res.text, /本平台任务.*早巡.*普通（平台下发时设定）.*转角咖啡（平台下发时的记录）/);
+  assert.ok(trace.some(([event, detail]) => event === 'device_task_match' && detail.status === 'matched'));
 });

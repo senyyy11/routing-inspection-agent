@@ -3,10 +3,10 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import pg from 'pg';
 import { catalog } from '../backend/catalog.js';
-import { openStore } from '../backend/store.js';
-import { createConversations } from '../backend/conversations.js';
+import { openStore } from '../backend/store/store.js';
+import { createConversations } from '../backend/chat-service.js';
 import { createHttpServer } from '../backend/http.js';
-import { createAgent } from '../core/agent.js';
+import { createAgent } from '../agent/pipeline.js';
 import { parseEvents } from '../ui/stream.js';
 
 const database = process.env.TEST_DATABASE_URL;

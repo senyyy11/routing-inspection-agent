@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { catalog } from '../backend/catalog.js';
-import { createAgent } from '../core/agent.js';
-import { createInterpreter } from '../model/interpret.js';
-import { createConversations } from '../backend/conversations.js';
-import { handle, prepareInspection } from '../core/workflow.js';
-import { validRoute } from '../core/route-selector.js';
+import { createAgent } from '../agent/pipeline.js';
+import { createInterpreter } from '../llm/chat-client.js';
+import { createConversations } from '../backend/chat-service.js';
+import { handle, prepareInspection } from '../agent/draft/workflow.js';
+import { validRoute } from '../agent/route/route-selector.js';
 
 const sessionFor = (deviceId = 'dog-001') => ({ id: crypto.randomUUID(), deviceId, phase: 'draft', draft: {}, draftVersion: 0 });
 

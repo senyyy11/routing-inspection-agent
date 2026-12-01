@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { catalog } from '../backend/catalog.js';
-import { resolveLocation } from '../core/location-resolver.js';
+import { resolveLocation } from '../agent/semantic/location-resolver.js';
 
 test('aliases, normalization, and pinyin resolve without losing the original query', () => {
   for (const [query, pointId, method] of [['咖啡厅', 'p1', 'alias'], ['  东 门  ', 'p2', 'normalized'], ['dong men', 'p2', 'pinyin']]) {

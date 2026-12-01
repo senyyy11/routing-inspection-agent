@@ -1,5 +1,6 @@
-import { terminalTask } from '../core/task-state.js';
+import { terminalTask } from '../agent/task-state.js';
 import { FallbackChoices, ProposalCard, SlotChoices, TaskChoices, TaskStateCard } from './proposal-card.jsx';
+import { ThinkingPanel } from './thinking-panel.jsx';
 
 export function Message({ message, pendingId, locationChoiceId, pendingRouteEditId, taskDraft, conversationDeviceId, interpretationId, debug, fallback, disabled, confirmationDisabled, archived, taskById, taskByDeviceId, onChoice, onAction, onScope }) {
   const user = message.role === 'user';
@@ -8,6 +9,7 @@ export function Message({ message, pendingId, locationChoiceId, pendingRouteEdit
   return <article className={'message ' + (user ? 'user-message' : 'assistant-message')} data-message-role={message.role}>
     {!user && <span className="reply-mark" aria-hidden="true">✳</span>}
     <div className="message-content">
+      {!user && <ThinkingPanel steps={message.thinkingSteps} thinkingText={message.thinkingText} streaming={Boolean(message.streaming)} />}
       {message.kind === 'chat' && <small>模型回复</small>}
       <div className="message-text">{message.text || <span className="working">{message.stage ?? '正在处理'}</span>}
         {message.streaming && message.text && <span className="caret" aria-hidden="true" />}

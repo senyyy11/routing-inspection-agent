@@ -2,7 +2,7 @@
 import mqtt from 'mqtt';
 import { readFile } from 'node:fs/promises';
 import { once } from 'node:events';
-import { deviceTopics } from '../backend/device.js';
+import { deviceTopics } from '../backend/protocol/adapter.js';
 
 const password = process.env.TJGD_TEST_GATEWAY_PASSWORD;
 if (!password) throw new Error('请在本地 PowerShell 输入 gateway-01 的 MQTT 密码。');

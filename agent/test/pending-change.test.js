@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { catalog } from '../backend/catalog.js';
-import { createAgent } from '../core/agent.js';
-import { createInterpreter } from '../model/interpret.js';
+import { createAgent } from '../agent/pipeline.js';
+import { createInterpreter } from '../llm/chat-client.js';
 
 const route = { selectors: [{ mode: 'all', filters: { area: ['东区', '南区'] } }] };
 const create = { intent: 'create', mode: 'new', target_device: { name: '一号狗' }, route };

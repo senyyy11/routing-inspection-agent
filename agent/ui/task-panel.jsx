@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { taskLabels } from '../core/task-state.js';
+import { taskLabels } from '../agent/task-state.js';
 
 const labels = { ...taskLabels, dispatch_unknown: '回执待核实' };
 

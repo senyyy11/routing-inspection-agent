@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createInterpreter } from '../model/interpret.js';
+import { createInterpreter } from '../llm/chat-client.js';
 
 const env = { MODEL_BASE_URL: 'https://model.invalid', MODEL_NAME: 'mock' };
 const request = { text: '给一号狗巡检', history: [], session: { deviceId: 'dog-002', draft: {} } };

@@ -1,52 +1,120 @@
 import { pathToFileURL } from 'node:url';
 import { readFile } from 'node:fs/promises';
-import { catalog as demoCatalog, runtimeCatalog } from './backend/catalog.js';
-import { openStore } from './backend/store.js';
-import { openDevice } from './backend/device.js';
-import { createConversations } from './backend/conversations.js';
+import { catalog as demoCatalog } from './backend/catalog.js';
+import { loadConfig } from './backend/config.js';
+import { openStore } from './backend/store/store.js';
+import { readPointCatalog } from './backend/store/point-store.js';
+import { createPgVectorStore } from './backend/store/vector-store.js';
+import { openDemoDevice } from './backend/protocol/demo-adapter.js';
+import { openMqttV1Device } from './backend/protocol/mqtt-v1-adapter.js';
+import { createChatService } from './backend/chat-service.js';
 import { createHttpServer } from './backend/http.js';
-import { createAgent } from './core/agent.js';
-import { createInterpreter } from './model/interpret.js';
-import { openScheduleStore } from './backend/schedule-store.js';
-import { scheduleService } from './backend/schedules.js';
-import { scheduleWorker, startScheduleQueue } from './backend/schedule-worker.js';
-import { locationThresholds } from './core/location-resolver.js';
-import { readPointCatalog } from './backend/point-store.js';
-import { deviceQuerySettings } from './backend/device-query-service.js';
-import { requestSettings } from './backend/request-manager.js';
-import { createTurnLogger } from './backend/turn-log.js';
+import { openScheduleStore } from './backend/schedule/schedule-store.js';
+import { scheduleService } from './backend/schedule/schedules.js';
+import { scheduleWorker, startScheduleQueue } from './backend/schedule/schedule-worker.js';
+import { createMetrics } from './harness/metrics.js';
+import { createTurnLogger } from './harness/turn-log.js';
+import { createAgent } from './agent/pipeline.js';
+import { createSemanticMatcher } from './agent/semantic/matcher.js';
+import { createMemoryRecall } from './agent/memory/recall.js';
+import { createConversationSummarizer } from './agent/memory/summarizer.js';
+import { createContextAssembler } from './agent/memory/context-assembler.js';
+import { createInterpreter, createLoopPlanner, createStreamingChat, createSummarizerFn } from './llm/chat-client.js';
+import { createEmbeddingClient } from './llm/embedding-client.js';
 
 export async function start(env = process.env, { demo = false } = {}) {
-  if (!env.DATABASE_URL) throw new Error('请设置 DATABASE_URL，指向本应用使用的 PostgreSQL 数据库。');
-  if (env.MODEL_BASE_URL && !env.MODEL_NAME) throw new Error('使用模型时请设置 MODEL_NAME。');
-  if (!env.MQTT_URL) throw new Error('请设置 MQTT_URL，指向实际 Broker 或本地 SSH 转发端口。');
-  const catalog = demo ? demoCatalog : runtimeCatalog(env);
-  const ca = !demo && env.MQTT_CA_FILE ? await readFile(env.MQTT_CA_FILE) : undefined;
-  const store = await openStore(env.DATABASE_URL, { demo, baseCatalog: catalog });
+  const config = loadConfig(env, { demo });
+  const catalog = demo
+    ? demoCatalog
+    : { ...demoCatalog, devices: config.gatewayDevices, points: [], defaultRoute: [], environment: 'live' };
+  const ca = config.mqtt.caFile ? await readFile(config.mqtt.caFile) : undefined;
+  const metrics = createMetrics();
+  const store = await openStore(config.databaseUrl, { demo, baseCatalog: catalog });
   let device, scheduleStore, stopScheduleQueue;
   try {
-    const thresholds = locationThresholds(env);
+    const thresholds = config.pointResolve;
     const loadCatalog = async db => ({ ...(db ? await readPointCatalog(db, catalog) : await store.pointCatalog()), locationThresholds: thresholds });
-    const scheduleEnabled = env.SCHEDULE_DEVICE_PROTOCOL === 'run-id-v1';
+    const scheduleEnabled = config.protocol.scheduleEnabled;
     scheduleStore = await openScheduleStore(store.pool);
     const deviceProxy = {
       call: (...args) => device.call(...args),
-      isReady: () => device?.isReady() ?? false
+      isReady: () => device?.isReady() ?? false,
+      supports: action => device?.supports(action) ?? false
     };
-    const schedules = scheduleService(scheduleStore, catalog, scheduleEnabled, env.SITE_TIME_ZONE, loadCatalog);
+    const schedules = scheduleService(scheduleStore, catalog, scheduleEnabled, config.siteTimeZone, loadCatalog);
     const worker = scheduleEnabled ? scheduleWorker(scheduleStore, deviceProxy, undefined, loadCatalog) : undefined;
-    const conversations = createConversations({
-      store, device: deviceProxy.call, catalog, loadCatalog, schedules, runTurn: createAgent(catalog, createInterpreter(catalog, env), schedules),
-      mode: env.MODEL_BASE_URL ? 'model' : 'controls',
-      modelName: env.MODEL_BASE_URL ? env.MODEL_NAME : null, deviceQueryConfig: deviceQuerySettings(env),
-      requestConfig: requestSettings(env), queryLog: createTurnLogger(env)
+    const embeddingClient = createEmbeddingClient(config.embedding, { metrics });
+    const vectorStore = createPgVectorStore(store.pool);
+    const semanticMatcher = createSemanticMatcher({
+      embeddingClient,
+      persistence: vectorStore,
+      config: config.semantic,
+      metrics
     });
-    device = await openDevice(env.MQTT_URL,
-      scheduleEnabled ? (id, event) => { conversations.invalidateDeviceQueries(id); return worker.onResult(id, event); } : undefined,
-      env.TASK_DEVICE_PROTOCOL === 'task-id-v1' ? (id, event) => { conversations.invalidateDeviceQueries(id); return store.observeTask(id, event.taskId, event); } : undefined,
-      { demo, ca, password: demo ? undefined : env.MQTT_PASSWORD });
+    void loadCatalog().then(current => semanticMatcher.syncCatalog(current)).catch(() => {});
+    const memoryStore = store.memory;
+    const memoryRecall = createMemoryRecall({
+      memoryStore,
+      embeddingClient,
+      persistence: vectorStore,
+      config: config.memory,
+      metrics
+    });
+    const summarizeFn = config.model.baseUrl ? createSummarizerFn(config, { metrics }) : undefined;
+    const summarizer = createConversationSummarizer({
+      memoryStore,
+      summarizeFn,
+      metrics,
+      config: config.memory
+    });
+    const contextAssembler = createContextAssembler({
+      memoryStore,
+      memoryRecall,
+      config: config.memory
+    });
+    const loopPlanner = config.model.baseUrl ? createLoopPlanner(config, { metrics }) : undefined;
+    const streamingChat = config.model.baseUrl ? createStreamingChat(config, { metrics }) : undefined;
+    const conversations = createChatService({
+      store,
+      device: deviceProxy,
+      catalog,
+      loadCatalog,
+      schedules,
+      runTurn: createAgent(catalog, createInterpreter(catalog, config, { metrics }), schedules, {
+        semanticMatcher,
+        loopPlanner,
+        streamingChat,
+        agentConfig: config.agent
+      }),
+      mode: config.model.mode,
+      modelName: config.model.modelName,
+      deviceQueryConfig: config.deviceQuery,
+      requestConfig: config.request,
+      queryLog: createTurnLogger(config.turnLog),
+      metrics,
+      memoryStore,
+      memoryRecall,
+      summarizer,
+      contextAssembler
+    });
+    const onRunEvent = scheduleEnabled
+      ? (id, event) => { conversations.invalidateDeviceQueries(id); return worker.onResult(id, event); }
+      : undefined;
+    const onTaskEvent = config.protocol.taskEventsEnabled
+      ? async (id, event) => {
+        conversations.invalidateDeviceQueries(id);
+        const jobs = [store.observeTask(id, event.taskId, event)];
+        if (worker) jobs.push(worker.onResult(id, event));
+        const settled = await Promise.allSettled(jobs);
+        const failed = settled.find(item => item.status === 'rejected');
+        if (failed) throw failed.reason;
+      }
+      : undefined;
+    device = demo
+      ? await openDemoDevice(config.mqtt.url, onRunEvent, onTaskEvent)
+      : await openMqttV1Device(config.mqtt.url, onRunEvent, onTaskEvent, { ca, password: config.mqtt.password });
     if (scheduleEnabled) {
-      stopScheduleQueue = await startScheduleQueue(env.DATABASE_URL, worker);
+      stopScheduleQueue = await startScheduleQueue(config.databaseUrl, worker);
     }
     let closing;
     const server = createHttpServer(conversations, async () => {
@@ -55,10 +123,10 @@ export async function start(env = process.env, { demo = false } = {}) {
         await store.ping();
         return !closing && device.isReady();
       } catch { return false; }
-    }, schedules);
+    }, schedules, { metrics, devRebuildUi: config.ui.devRebuild });
     await new Promise((resolve, reject) => {
       server.once('error', reject);
-      server.listen(Number(env.PORT ?? 8080), '127.0.0.1', resolve);
+      server.listen(config.port, '127.0.0.1', resolve);
     });
     console.log(`Web http://127.0.0.1:${server.address().port}`);
     async function close() {
@@ -68,7 +136,7 @@ export async function start(env = process.env, { demo = false } = {}) {
       try { await stopScheduleQueue?.(); }
       finally { await Promise.all([device.close(), store.close(), scheduleStore.close()]); }
     }
-    return { server, close: () => closing ??= close() };
+    return { server, close: () => closing ??= close(), metrics, config };
   } catch (error) {
     await stopScheduleQueue?.();
     await device?.close();

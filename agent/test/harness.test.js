@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createConversations } from '../backend/conversations.js';
+import { createConversations } from '../backend/chat-service.js';
 import { catalog } from '../backend/catalog.js';
-import { createAgent } from '../core/agent.js';
-import { createInterpreter } from '../model/interpret.js';
+import { createAgent } from '../agent/pipeline.js';
+import { createInterpreter } from '../llm/chat-client.js';
 
 function setup(interpret, answer = action => action === 'device_status'
   ? { state: 'idle' } : { status: 'accepted', taskId: 'new-task' }) {

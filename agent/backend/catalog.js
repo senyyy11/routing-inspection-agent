@@ -1,4 +1,4 @@
-import { inspectionSkill } from '../core/inspection-skill.js';
+import { inspectionSkill } from '../agent/inspection-skill.js';
 
 // DEVICE_STUB: sample coordinates and capabilities await the device handbook.
 export function catalogPoint(point) {

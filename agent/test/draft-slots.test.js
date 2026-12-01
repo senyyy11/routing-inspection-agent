@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { handle } from '../core/workflow.js';
+import { handle } from '../agent/draft/workflow.js';
 import { catalog } from '../backend/catalog.js';
 
 const route = { selectors: [{ mode: 'default_route' }] };

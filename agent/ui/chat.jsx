@@ -6,10 +6,11 @@ import { parseEvents } from './stream.js';
 import { TaskPanel } from './task-panel.jsx';
 import { SchedulePanel } from './schedule-panel.jsx';
 import { useTaskFeed } from './task-feed.js';
-import { terminalTask } from '../core/task-state.js';
+import { terminalTask } from '../agent/task-state.js';
 import { timelineWithCurrentCards } from './proposal-card.jsx';
 import { Message } from './message.jsx';
 import { DeleteChatDialog } from './delete-chat-dialog.jsx';
+import { applyAssistantStreamEvent, finalizeAssistantReply } from './thinking-panel.jsx';
 
 const icons = {
   plus: 'M12 5v14M5 12h14',
@@ -193,13 +194,22 @@ function Thread({ selection, device, catalog, modelName, disabled, onUpdate, onC
       if (!response.ok) throw new Error((await response.json()).error ?? '请求失败。');
       let completed = false;
       let finalRequest;
+      const streamState = { hasAnswerDelta: false };
       for await (const { type, data } of parseEvents(response.body)) {
         if (type === 'stage') {
-          patchReply(item => ({ ...item, stage: data.text }));
+          patchReply(item => applyAssistantStreamEvent(item, type, data, streamState).item);
           if (!confirming) set('request', { state: /排队/u.test(data.text) ? 'queued' : 'pending', client_request_id: clientRequestId });
+        } else if (type === 'model_reply' || type === 'thinking_step' || type === 'thinking_delta' || type === 'answer_delta' || type === 'delta') {
+          let shouldScroll = false;
+          patchReply(item => {
+            const next = applyAssistantStreamEvent(item, type, data, streamState);
+            if (next.hasAnswerDelta) streamState.hasAnswerDelta = true;
+            if (next.scroll) shouldScroll = true;
+            return next.item;
+          });
+          if (type === 'answer_delta') streamState.hasAnswerDelta = true;
+          if (shouldScroll) scrollToReply();
         }
-        if (type === 'model_reply') patchReply(item => ({ ...item, kind: 'chat' }));
-        if (type === 'delta') { patchReply(item => ({ ...item, text: item.text + data.text })); scrollToReply(); }
         if (type === 'error') throw new Error(data.text);
         if (type === 'done') {
           completed = true;
@@ -207,7 +217,7 @@ function Thread({ selection, device, catalog, modelName, disabled, onUpdate, onC
           sessionStore.update(recordKey, { session: data.session });
           if (mounted.current) taskFeed.applySnapshot(data.session.taskVersion, data.session.tasks);
           setHistory(previous => ({ ...previous, items: previous.items.map(item => {
-            if (item.clientKey === key) return { ...data.reply, id: data.assistantMessageId, clientKey: key, role: 'assistant' };
+            if (item.clientKey === key) return finalizeAssistantReply(item, data, key);
             if (item.clientKey === key + '-user') return { ...item, id: data.userMessageId };
             return item;
           }) }));

@@ -1,8 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { catalog } from '../backend/catalog.js';
-import { createAgent } from '../core/agent.js';
-import { createInterpreter } from '../model/interpret.js';
+import { createAgent } from '../agent/pipeline.js';
+import { createInterpreter } from '../llm/chat-client.js';
 
 const defaultFixture = new URL('../test/fixtures/task1-spoken-cases.json', import.meta.url);
 

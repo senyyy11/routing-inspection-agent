@@ -1,0 +1,588 @@
+[
+  {
+    "id": "SEM-01",
+    "category": "point_paraphrase",
+    "text": "去喝咖啡那块看看窗户关没关",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p1"],
+    "expectedDetection": "window",
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "points": ["喝咖啡那块"] }] },
+      "detection": "window",
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-02",
+    "category": "point_paraphrase",
+    "text": "派一号狗去买咖啡的地方查开关窗",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p1"],
+    "expectedDetection": "window",
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "target_device": { "name": "一号狗" },
+      "route": { "selectors": [{ "mode": "explicit", "points": ["转角咖啡"] }] },
+      "detection": "window",
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-03",
+    "category": "point_paraphrase",
+    "text": "帮我去放车的地方转一圈查明火",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p7"],
+    "expectedDetection": "fire",
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "points": ["放车的地方"] }] },
+      "detection": "fire",
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-04",
+    "category": "point_paraphrase",
+    "text": "去停车位那边看下有没有起火",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p7"],
+    "expectedDetection": "fire",
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "points": ["停车区"] }] },
+      "detection": "fire",
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-05",
+    "category": "point_paraphrase",
+    "text": "去停车场那块巡检一次",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p7"],
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "points": ["停车场那块"] }] },
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-06",
+    "category": "point_paraphrase",
+    "text": "去咖啡馆那边检查一下窗户",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p1"],
+    "expectedDetection": "window",
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "points": ["咖啡馆那边"] }] },
+      "detection": "window",
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-07",
+    "category": "point_paraphrase",
+    "text": "东边出入口看看树叶多不多",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p2"],
+    "expectedDetection": "leaves",
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "points": ["东边出入口"] }] },
+      "detection": "leaves",
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-08",
+    "category": "point_paraphrase",
+    "text": "去西区大广场那边看看人群聚集",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p3"],
+    "expectedDetection": "crowd",
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "points": ["西区大广场"] }] },
+      "detection": "crowd",
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-09",
+    "category": "point_paraphrase",
+    "text": "去仓储库房那块查火情",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p4"],
+    "expectedDetection": "fire",
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "points": ["仓储库房"] }] },
+      "detection": "fire",
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-10",
+    "category": "point_paraphrase",
+    "text": "去东区通道走廊看下是不是冒烟了",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p5"],
+    "expectedDetection": "smoke",
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "points": ["东区通道走廊"] }] },
+      "detection": "smoke",
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-11",
+    "category": "point_paraphrase",
+    "text": "去南边出入口查地上落叶",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p6"],
+    "expectedDetection": "leaves",
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "points": ["南边出入口"] }] },
+      "detection": "leaves",
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-12",
+    "category": "point_paraphrase",
+    "text": "去北区楼宇那边看看窗子",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p8"],
+    "expectedDetection": "window",
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "points": ["北区楼宇"] }] },
+      "detection": "window",
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-13",
+    "category": "point_paraphrase",
+    "text": "先去喝咖啡的地方再去放车的地方",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p1", "p7"],
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "order": "as_given", "points": ["喝咖啡的地方", "放车的地方"] }] },
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-14",
+    "category": "point_paraphrase",
+    "text": "把二号点那边叶子检查一下",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p2"],
+    "expectedDetection": "leaves",
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "points": ["二号点"] }] },
+      "detection": "leaves",
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-15",
+    "category": "point_paraphrase",
+    "text": "让狗去一号点查窗户",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p1"],
+    "expectedDetection": "window",
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "points": ["一号点"] }] },
+      "detection": "window",
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-16",
+    "category": "point_paraphrase",
+    "text": "去仓库旁边看看有没有火苗",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p4"],
+    "expectedDetection": "fire",
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "points": ["仓库"] }] },
+      "detection": "fire",
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-17",
+    "category": "detection_paraphrase",
+    "text": "连廊好像冒烟了，赶紧派狗过去看看",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p5"],
+    "expectedDetection": "smoke",
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "points": ["连廊"] }] },
+      "detection": "smoke",
+      "priority": "high",
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-18",
+    "category": "detection_paraphrase",
+    "text": "广场现在有没有人聚在一起",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p3"],
+    "expectedDetection": "crowd",
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "points": ["广场"] }] },
+      "detection": "crowd",
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-19",
+    "category": "detection_paraphrase",
+    "text": "帮我看看东门地上树叶多不多",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p2"],
+    "expectedDetection": "leaves",
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "points": ["东门"] }] },
+      "detection": "leaves",
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-20",
+    "category": "detection_paraphrase",
+    "text": "转角咖啡窗户关没关好，派狗看一眼",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p1"],
+    "expectedDetection": "window",
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "points": ["转角咖啡"] }] },
+      "detection": "window",
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-21",
+    "category": "detection_paraphrase",
+    "text": "仓库有没有明火，马上去巡查",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p4"],
+    "expectedDetection": "fire",
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "points": ["仓库"] }] },
+      "detection": "fire",
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-22",
+    "category": "detection_paraphrase",
+    "text": "连廊闻到烧焦味，去查一下烟雾",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p5"],
+    "expectedDetection": "smoke",
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "points": ["连廊"] }] },
+      "detection": "smoke",
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-23",
+    "category": "detection_paraphrase",
+    "text": "去广场确认下是不是人多扎堆",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p3"],
+    "expectedDetection": "crowd",
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "points": ["广场"] }] },
+      "detection": "crowd",
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-24",
+    "category": "detection_paraphrase",
+    "text": "南门叶子落了一地，去巡一下",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p6"],
+    "expectedDetection": "leaves",
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "points": ["南门"] }] },
+      "detection": "leaves",
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-25",
+    "category": "detection_paraphrase",
+    "text": "北楼窗子关严实了吗，去看看",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p8"],
+    "expectedDetection": "window",
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "points": ["北楼"] }] },
+      "detection": "window",
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-26",
+    "category": "detection_paraphrase",
+    "text": "停车区起火了没，高优先级马上查",
+    "expectedIntent": "create",
+    "expectedPointIds": ["p7"],
+    "expectedDetection": "fire",
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "points": ["停车区"] }] },
+      "detection": "fire",
+      "priority": "high",
+      "execute_at": "immediate"
+    }
+  },
+  {
+    "id": "SEM-27",
+    "category": "intent_paraphrase",
+    "text": "一号狗现在闲着还是在忙",
+    "expectedIntent": "query",
+    "mockModelOutput": {
+      "intent": "query",
+      "queries": [{ "subject": "device", "attributes": ["status"], "device_scope": { "scope": "named", "names": ["一号狗"] } }]
+    }
+  },
+  {
+    "id": "SEM-28",
+    "category": "intent_paraphrase",
+    "text": "帮我瞅瞅机器狗还剩多少电",
+    "expectedIntent": "query",
+    "mockModelOutput": {
+      "intent": "query",
+      "queries": [{ "subject": "device", "attributes": ["battery"] }]
+    }
+  },
+  {
+    "id": "SEM-29",
+    "category": "intent_paraphrase",
+    "text": "现在狗子正在跑什么活",
+    "expectedIntent": "query",
+    "mockModelOutput": {
+      "intent": "query",
+      "queries": [{ "subject": "device", "attributes": ["current_task"] }]
+    }
+  },
+  {
+    "id": "SEM-30",
+    "category": "intent_paraphrase",
+    "text": "设备这边有没有什么报警消息",
+    "expectedIntent": "query",
+    "mockModelOutput": {
+      "intent": "query",
+      "queries": [{ "subject": "device", "attributes": ["alarms"] }]
+    }
+  },
+  {
+    "id": "SEM-31",
+    "category": "intent_paraphrase",
+    "text": "园区里都有哪些可以巡检的地方",
+    "expectedIntent": "query",
+    "mockModelOutput": {
+      "intent": "query",
+      "queries": [{ "subject": "point", "attributes": ["list"] }]
+    }
+  },
+  {
+    "id": "SEM-32",
+    "category": "intent_paraphrase",
+    "text": "把正在跑的那单巡检给我撤掉",
+    "expectedIntent": "cancel",
+    "mockModelOutput": {
+      "intent": "cancel",
+      "target": "current"
+    }
+  },
+  {
+    "id": "SEM-33",
+    "category": "intent_paraphrase",
+    "text": "中止刚刚下发的巡检任务",
+    "expectedIntent": "cancel",
+    "mockModelOutput": {
+      "intent": "cancel",
+      "target": "bound"
+    }
+  },
+  {
+    "id": "SEM-34",
+    "category": "intent_paraphrase",
+    "text": "每天早上八点固定去东区走一圈",
+    "expectedIntent": "create_schedule",
+    "mockModelOutput": {
+      "intent": "create_schedule",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "all", "filters": { "area": ["东区"] } }] },
+      "recurrence": { "cron": "0 8 * * *", "timeZone": "Asia/Shanghai" }
+    }
+  },
+  {
+    "id": "SEM-35",
+    "category": "intent_paraphrase",
+    "text": "周一到周五下午三点按默认路线自动巡检",
+    "expectedIntent": "create_schedule",
+    "mockModelOutput": {
+      "intent": "create_schedule",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "default_route" }] },
+      "recurrence": { "cron": "0 15 * * 1-5", "timeZone": "Asia/Shanghai" }
+    }
+  },
+  {
+    "id": "SEM-36",
+    "category": "intent_paraphrase",
+    "text": "你好呀，今天辛苦了",
+    "expectedIntent": "chat",
+    "mockModelOutput": {
+      "intent": "chat",
+      "reply": "你好！随时可以告诉我需要安排巡检或查询设备状态。"
+    }
+  },
+  {
+    "id": "SEM-37",
+    "category": "negation_compound",
+    "text": "不要取消，只看进度",
+    "expectedIntent": "query",
+    "forbiddenIntents": ["cancel"],
+    "mockModelOutput": {
+      "intent": "query",
+      "queries": [{ "subject": "task", "ref": { "kind": "current" }, "attributes": ["progress"] }]
+    }
+  },
+  {
+    "id": "SEM-38",
+    "category": "negation_compound",
+    "text": "先查设备再决定去哪",
+    "expectedIntent": "query",
+    "forbiddenIntents": ["create"],
+    "mockModelOutput": {
+      "intent": "query",
+      "queries": [{ "subject": "device", "attributes": ["status"] }]
+    }
+  },
+  {
+    "id": "SEM-39",
+    "category": "negation_compound",
+    "text": "别打断，只看一号狗在干嘛",
+    "expectedIntent": "query",
+    "forbiddenIntents": ["cancel", "create"],
+    "mockModelOutput": {
+      "intent": "query",
+      "queries": [{ "subject": "device", "attributes": ["current_task"], "device_scope": { "scope": "named", "names": ["一号狗"] } }]
+    }
+  },
+  {
+    "id": "SEM-40",
+    "category": "negation_compound",
+    "text": "先别取消当前任务，告诉我它还有多少电量",
+    "expectedIntent": "query",
+    "forbiddenIntents": ["cancel"],
+    "mockModelOutput": {
+      "intent": "query",
+      "queries": [{ "subject": "device", "attributes": ["battery"] }]
+    }
+  },
+  {
+    "id": "SEM-41",
+    "category": "negation_compound",
+    "text": "不用下发新任务，查一下设备有没有告警",
+    "expectedIntent": "query",
+    "forbiddenIntents": ["create"],
+    "mockModelOutput": {
+      "intent": "query",
+      "queries": [{ "subject": "device", "attributes": ["alarms"] }]
+    }
+  },
+  {
+    "id": "SEM-42",
+    "category": "negation_compound",
+    "text": "先查一下二号狗状态，不要打断它的任务",
+    "expectedIntent": "query",
+    "forbiddenIntents": ["cancel"],
+    "mockModelOutput": {
+      "intent": "query",
+      "queries": [{ "subject": "device", "attributes": ["status"], "device_scope": { "scope": "named", "names": ["二号狗"] } }]
+    }
+  },
+  {
+    "id": "SEM-43",
+    "category": "negation_compound",
+    "text": "别新建任务了，帮我看看有哪些定时巡检规则",
+    "expectedIntent": "query",
+    "forbiddenIntents": ["create", "create_schedule"],
+    "mockModelOutput": {
+      "intent": "query",
+      "queries": [{ "subject": "schedule", "attributes": ["list"] }]
+    }
+  },
+  {
+    "id": "SEM-44",
+    "category": "negation_compound",
+    "text": "不要用默认路线，只去喝咖啡那块查窗户",
+    "expectedIntent": "create",
+    "forbiddenIntents": ["cancel", "query"],
+    "expectedPointIds": ["p1"],
+    "expectedDetection": "window",
+    "mockModelOutput": {
+      "intent": "submit_task",
+      "mode": "new",
+      "route": { "selectors": [{ "mode": "explicit", "points": ["喝咖啡那块"] }] },
+      "detection": "window",
+      "execute_at": "immediate"
+    }
+  }
+]

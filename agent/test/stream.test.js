@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventEmitter } from 'node:events';
 import { parseEvents } from '../ui/stream.js';
-import { conversationEvents } from '../backend/events.js';
+import { conversationEvents } from '../backend/sse.js';
 
 function response(write = () => true) {
   return Object.assign(new EventEmitter(), {

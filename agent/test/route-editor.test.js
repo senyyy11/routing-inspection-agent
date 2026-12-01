@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { catalog, catalogPoint } from '../backend/catalog.js';
-import { scheduledRoute, scheduleService } from '../backend/schedules.js';
-import { checkEditConsistency, editRoute, validRouteEdit } from '../core/route-editor.js';
-import { expandRoute } from '../core/route-selector.js';
-import { planRouteEdit } from '../core/workflow.js';
+import { scheduledRoute, scheduleService } from '../backend/schedule/schedules.js';
+import { checkEditConsistency, editRoute, validRouteEdit } from '../agent/route/route-editor.js';
+import { expandRoute } from '../agent/route/route-selector.js';
+import { planRouteEdit } from '../agent/draft/workflow.js';
 
 const original = ['p1', 'p2', 'p5', 'p6', 'p7'];
 const move = (points, where) => ({ op: 'move', points, where });
@@ -69,7 +69,13 @@ test('edited schedule previews fixed points and runtime skips disabled points wi
   assert.deepEqual(scheduledRoute(proposal.config, expanded, 'dog-001').command.points.map(p => p.pointId), ['p6']);
   expanded.points = expanded.points.map(p => p.id === 'p6' ? { ...p, status: 'disabled' } : p);
   assert.match(scheduledRoute(proposal.config, expanded, 'dog-001').text, /没有可用点位/);
-  const declared = await service.propose({ deviceId: 'dog-001', recurrence: proposal.config.timing, params: { route } });
+  const declared = await service.propose({ deviceId: 'dog-001', recurrence: {
+    cron: '0 8 * * *', timeZone: 'Asia/Shanghai', startsOn: '2099-01-01', endsOn: '2099-12-31' }, params: { route } });
   assert.equal(declared.details.dynamicRoute, true);
+  assert.equal(declared.details.isDaily, false);
+  const daily = await service.propose({ deviceId: 'dog-001', recurrence: proposal.config.timing, params: { route } });
+  assert.equal(daily.details.isDaily, true);
+  assert.equal(daily.details.dynamicRoute, false);
+  assert.ok(daily.details.notices.some(notice => notice.code === 'DAILY_STATIC_ROUTE'));
   assert.deepEqual(scheduledRoute(declared.config, expanded, 'dog-001').command.points.map(p => p.pointId), ['p7', 'p9']);
 });

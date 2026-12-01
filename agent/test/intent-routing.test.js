@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createAgent } from '../core/agent.js';
+import { createAgent } from '../agent/pipeline.js';
 import { catalog } from '../backend/catalog.js';
 
 const session = () => ({ id: 'routing-test', deviceId: 'dog-002', phase: 'draft', draft: {} });

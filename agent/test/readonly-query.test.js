@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createAgent } from '../core/agent.js';
+import { createAgent } from '../agent/pipeline.js';
 import { catalog } from '../backend/catalog.js';
-import { createInterpreter } from '../model/interpret.js';
-import { readQueries, renderQueryResult, validateQueries } from '../core/readonly-query.js';
-import { createConversations } from '../backend/conversations.js';
-import { handle } from '../core/workflow.js';
+import { createInterpreter } from '../llm/chat-client.js';
+import { readQueries, renderQueryResult, validateQueries } from '../agent/query/readonly-query.js';
+import { createConversations } from '../backend/chat-service.js';
+import { handle } from '../agent/draft/workflow.js';
 
 const task = { id: 'history', taskId: '08d4a1bd', deviceId: 'dog-001', status: 'completed',
   createdAt: '2026-11-12T13:03:00Z', summary: { route: { selectors: [{ mode: 'default_route' }] },

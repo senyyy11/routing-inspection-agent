@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runtimeCatalog } from '../backend/catalog.js';
-import { deviceTopics } from '../backend/device.js';
+import { deviceTopics } from '../backend/protocol/adapter.js';
 import { start } from '../server.js';
 import mqtt from 'mqtt';
-import { openStore } from '../backend/store.js';
+import { openStore } from '../backend/store/store.js';
 
 test('live startup never supplies a demo device, point, route or broker', async () => {
   const live = runtimeCatalog({});

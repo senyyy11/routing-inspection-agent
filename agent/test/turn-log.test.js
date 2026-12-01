@@ -3,7 +3,7 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createTurnLogger, readTurnLogs } from '../backend/turn-log.js';
+import { createTurnLogger, readTurnLogs } from '../harness/turn-log.js';
 import { replayTurn } from '../scripts/turn-replay.js';
 
 test('turn log persists complete JSON records, rotates serial writes, and filters after restart', async () => {

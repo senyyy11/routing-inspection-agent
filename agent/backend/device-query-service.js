@@ -1,4 +1,4 @@
-import { adaptDeviceSnapshot, unavailableSnapshot } from '../core/device-snapshot.js';
+import { adaptDeviceSnapshot, unavailableSnapshot } from '../agent/query/device-snapshot.js';
 
 export function deviceQuerySettings(env = {}) {
   const int = (name, fallback, min, max) => {

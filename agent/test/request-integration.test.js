@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { openStore } from '../backend/store.js';
-import { createConversations } from '../backend/conversations.js';
-import { createAgent } from '../core/agent.js';
+import { openStore } from '../backend/store/store.js';
+import { createConversations } from '../backend/chat-service.js';
+import { createAgent } from '../agent/pipeline.js';
 import { catalog } from '../backend/catalog.js';
 
 const database = process.env.TEST_DATABASE_URL;

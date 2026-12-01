@@ -8,6 +8,6 @@
     "allowJs": true,
     "noEmit": true
   },
-  "include": ["core/**/*.js", "backend/**/*.js", "model/**/*.js", "ui/**/*.js", "ui/**/*.jsx", "scripts/**/*.js", "server.js", "demo.js", "simulator.js"],
+  "include": ["llm/**/*.js", "agent/**/*.js", "harness/**/*.js", "backend/**/*.js", "ui/**/*.js", "ui/**/*.jsx", "scripts/**/*.js", "server.js", "demo.js", "simulator.js"],
   "exclude": ["node_modules", ".local-run", ".npm-cache"]
 }

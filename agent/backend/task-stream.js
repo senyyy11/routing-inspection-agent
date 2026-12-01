@@ -1,5 +1,5 @@
 import pg from 'pg';
-import { taskChannel } from './task-store.js';
+import { taskChannel } from './store/task-store.js';
 
 export function listenTaskChanges(connectionString) {
   const chats = new Map();

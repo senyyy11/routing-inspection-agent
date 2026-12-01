@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { catalog } from '../backend/catalog.js';
-import { expandRoute, migrateRoute, validRoute } from '../core/route-selector.js';
+import { expandRoute, migrateRoute, validRoute } from '../agent/route/route-selector.js';
 
 const all = (area, detection) => ({ mode: 'all', filters: {
   ...(area && { area: Array.isArray(area) ? area : [area] }), ...(detection && { detection: [detection] })

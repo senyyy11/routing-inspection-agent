@@ -1,4 +1,4 @@
-import { readTurnLogs } from '../backend/turn-log.js';
+import { readTurnLogs } from '../harness/turn-log.js';
 import { replayTurn } from './turn-replay.js';
 
 const args = process.argv.slice(2);
