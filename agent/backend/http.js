@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { VoiceError } from '../llm/voice-client.js';
 import { conversationEvents } from './sse.js';
 import { serveTaskEvents } from './task-stream.js';
 
@@ -12,19 +13,38 @@ const assets = new Map([
 ]);
 const entry = fileURLToPath(new URL('../ui/chat.jsx', import.meta.url));
 
-async function readBody(request) {
+async function readBody(request, timeoutMs = 15000) {
   const limit = 12000;
   function tooLarge() {
     request.resume();
     return Object.assign(new Error('请求内容过长。'), { status: 413 });
   }
 
+  let timedOut = false;
+  const timer = Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? setTimeout(() => {
+      timedOut = true;
+      request.destroy?.(Object.assign(new Error('请求读取超时。'), { status: 408 }));
+    }, timeoutMs)
+    : null;
+  timer?.unref?.();
+
   let length = 0;
   const chunks = [];
-  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
-    length += chunk.length;
-    if (length > limit) throw tooLarge();
-    chunks.push(chunk);
+  try {
+    for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+      length += chunk.length;
+      if (length > limit) throw tooLarge();
+      chunks.push(chunk);
+    }
+  } catch (error) {
+    if (timedOut) {
+      throw Object.assign(new Error('请求读取超时。'), { status: 408 });
+    }
+    if (error?.status) throw error;
+    throw Object.assign(new Error('请求格式无效。'), { status: 400 });
+  } finally {
+    if (timer) clearTimeout(timer);
   }
   try {
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -35,13 +55,52 @@ async function readBody(request) {
   }
 }
 
-export function createHttpServer(conversations, isReady, schedules, { metrics, devRebuildUi } = {}) {
+async function readBinaryBody(request, limit, timeoutMs = 30000) {
+  const contentLength = Number(request.headers?.['content-length']);
+  if (Number.isFinite(contentLength) && contentLength > limit) {
+    request.resume();
+    throw new VoiceError('VOICE_AUDIO_TOO_LARGE', '录音文件过大，请分段表述后重试。', 413);
+  }
+
+  let timedOut = false;
+  const timer = Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? setTimeout(() => {
+      timedOut = true;
+      request.destroy?.(new VoiceError('VOICE_TIMEOUT', '音频上传超时，请重试。', 504));
+    }, timeoutMs)
+    : null;
+  timer?.unref?.();
+
+  let length = 0;
+  const chunks = [];
+  try {
+    for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+      length += chunk.length;
+      if (length > limit) {
+        request.resume();
+        throw new VoiceError('VOICE_AUDIO_TOO_LARGE', '录音文件过大，请分段表述后重试。', 413);
+      }
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks);
+  } catch (error) {
+    if (timedOut) {
+      throw new VoiceError('VOICE_TIMEOUT', '音频上传超时，请重试。', 504);
+    }
+    if (error instanceof VoiceError) throw error;
+    throw new VoiceError('VOICE_INVALID_INPUT', '音频请求读取失败。', 400);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export function createHttpServer(conversations, isReady, schedules, { metrics, devRebuildUi, voice } = {}) {
   let browserBundle;
   const taskStreams = new Set();
   let draining = false;
   const shouldRebuildUi = () => devRebuildUi ?? (process.env.DEV_REBUILD_UI === '1');
   const server = createServer({
-    headersTimeout: 10000, requestTimeout: 15000, connectionsCheckingInterval: 1000
+    headersTimeout: 10000, requestTimeout: voice?.isEnabled?.() ? 45000 : 15000, connectionsCheckingInterval: 1000
   }, async (req, res) => {
     res.setTimeout(conversations.responseTimeoutMs ?? 65000, () => res.destroy());
     const streaming = req.headers.accept?.split(',').some(value => /^text\/event-stream(?:\s*;|\s*$)/i.test(value.trim())
@@ -131,6 +190,65 @@ export function createHttpServer(conversations, isReady, schedules, { metrics, d
         }
         return send(200, 'text/javascript', built.contents, { ETag: built.etag, 'Cache-Control': 'no-cache' });
       }
+      if (pathname === '/api/voice/config' && req.method === 'GET') {
+        return json(200, voice?.getPublicConfig?.() ?? {
+          enabled: false,
+          asrEnabled: false,
+          ttsEnabled: false,
+          maxDurationSec: 60,
+          maxTextChars: 400
+        });
+      }
+      if (pathname === '/api/voice/asr' && req.method === 'POST') {
+        if (!voice || !voice.getPublicConfig?.().asrEnabled) {
+          req.resume();
+          throw new VoiceError('VOICE_DISABLED', '当前未启用语音识别功能。', 503);
+        }
+        const maxBytes = voice.asrMaxBytes ?? 5242880;
+        const readTimeoutMs = (voice.asrTimeoutMs ?? 20000) + 10000;
+        const audioBuffer = await readBinaryBody(req, maxBytes, readTimeoutMs);
+        const ac = new AbortController();
+        const onClose = () => { if (!res.writableEnded) ac.abort(); };
+        res.once('close', onClose);
+        try {
+          const result = await voice.transcribeAudio({
+            audioBuffer,
+            mimeType: req.headers['content-type'] ?? '',
+            signal: ac.signal
+          });
+          return json(200, result);
+        } finally {
+          res.off?.('close', onClose);
+        }
+      }
+      if (pathname === '/api/voice/tts' && req.method === 'POST') {
+        if (!voice || !voice.getPublicConfig?.().ttsEnabled) {
+          req.resume();
+          throw new VoiceError('VOICE_DISABLED', '当前未启用语音播报功能。', 503);
+        }
+        const body = await readBody(req);
+        const ac = new AbortController();
+        const onClose = () => { if (!res.writableEnded) ac.abort(); };
+        res.once('close', onClose);
+        try {
+          const result = await voice.synthesizeSpeech({
+            text: body.text,
+            voice: body.voice,
+            format: body.format,
+            signal: ac.signal
+          });
+          res.writeHead(200, {
+            'Content-Type': result.contentType || 'audio/mpeg',
+            'Content-Length': result.audioBuffer.length,
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+            'Referrer-Policy': 'no-referrer'
+          });
+          return res.end(result.audioBuffer);
+        } finally {
+          res.off?.('close', onClose);
+        }
+      }
       if (pathname === '/api/tasks' && req.method === 'GET') {
         return json(200, await conversations.tasks(searchParams.get('deviceId'), searchParams.get('offset')));
       }
@@ -178,6 +296,10 @@ export function createHttpServer(conversations, isReady, schedules, { metrics, d
       if (res.headersSent) {
         console.error('HTTP stream failed:', error.code ?? error.name);
         return events.fail();
+      }
+      if (error instanceof VoiceError || (typeof error?.code === 'string' && error.code.startsWith('VOICE_') && Number.isInteger(error.status))) {
+        if (error.status === 413) res.setHeader('Connection', 'close');
+        return json(error.status, { error: error.message, code: error.code });
       }
       if (Number.isInteger(error.status) && error.status >= 400 && error.status < 500) {
         if (error.status === 413) res.setHeader('Connection', 'close');

@@ -4,10 +4,10 @@ import { catalog } from '../backend/catalog.js';
 import { createAgent } from '../agent/pipeline.js';
 import { createInterpreter } from '../llm/chat-client.js';
 
-const route = { selectors: [{ mode: 'all', filters: { area: ['东区', '南区'] } }] };
-const create = { intent: 'create', mode: 'new', target_device: { name: '一号狗' }, route };
+const route = { selectors: [{ mode: 'all', filters: { area: ['篮球场', '喷泉', '东门', '北门'] } }] };
+const create = { intent: 'create', mode: 'new', target_device: { name: '一号狗' }, route, detections: ['leaves'] };
 const change = slot => ({ intent: 'create', mode: 'update', change_request: { slot } });
-const ids = ['p1', 'p2', 'p5', 'p6', 'p7'];
+const ids = ['1-3', '2-3', '3-3', '4-3', '5-3'];
 
 async function setup() {
   const session = { id: crypto.randomUUID(), deviceId: 'dog-002', phase: 'draft', draft: {} };
@@ -36,7 +36,7 @@ test('pending route change preserves route, version and confirmation and clears 
   const f = await setup();
   const before = structuredClone(f.session);
   const reply = await f.send(change('route'));
-  assert.match(reply.text, /当前路线：转角咖啡 → 东门 → 连廊 → 南门 → 停车区.*要怎么调整/);
+  assert.match(reply.text, /当前路线：咖啡厅 → 篮球场过道 → 国旗杆 → 东门 → 北门.*要怎么调整/);
   assert.doesNotMatch(reply.text, /查询信息|draft|point_id/);
   assert.equal(reply.proposal, undefined);
   assert.equal(f.session.taskDraft.version, before.taskDraft.version);
@@ -44,8 +44,8 @@ test('pending route change preserves route, version and confirmation and clears 
   assert.deepEqual(f.session.pending, before.pending);
   assert.equal(f.session.taskDraft.pending_change.slot, 'route');
   const edited = await f.send({ intent: 'create', mode: 'update',
-    route_edit: [{ op: 'move', points: ['东门', '连廊', '咖啡厅'], where: 'front' }] });
-  assert.deepEqual(edited.proposal.routeSnapshot.resolved_points, ['p2', 'p5', 'p1', 'p6', 'p7']);
+    route_edit: [{ op: 'move', points: ['东门', '国旗杆', '咖啡厅'], where: 'front' }] });
+  assert.deepEqual(edited.proposal.routeSnapshot.resolved_points, ['4-3', '3-3', '1-3', '2-3', '5-3']);
   assert.equal(f.session.taskDraft.pending_change, undefined);
   assert.equal(f.session.taskDraft.version, before.taskDraft.version + 1);
 });
@@ -82,7 +82,7 @@ test('pending change survives unrelated inputs and other slot writes', async () 
   await f.send();
   assert.equal(f.session.taskDraft.pending_change.slot, 'route');
   await f.send({ intent: 'create', mode: 'update', route: {
-    selectors: [{ mode: 'all', filters: { area: ['东区'], detection: ['fire'] } }]
+    selectors: [{ mode: 'all', filters: { area: ['东门'], detection: ['window'] } }]
   } });
   assert.equal(f.session.taskDraft.pending_change.slot, 'route');
   await f.send({ intent: 'create', mode: 'update', target_device: { name: '二号狗' } });
@@ -97,7 +97,7 @@ test('equal values and empty updates keep confirmation identity and version', as
   for (const input of [
     { intent: 'create', mode: 'update', route },
     { intent: 'create', mode: 'update', route: { selectors: [{ mode: 'explicit', order: 'as_given',
-      points: ['转角咖啡', '东门', '连廊', '南门', '停车区'] }] } },
+      points: ['咖啡厅', '篮球场过道', '国旗杆', '东门', '北门'] }] } },
     { intent: 'create', mode: 'update', execute_at: 'immediate' },
     { intent: 'create', mode: 'update', priority: 'normal' },
     { intent: 'create', mode: 'update', target_device: { name: '一号狗' } }
@@ -243,7 +243,7 @@ test('model request cancellation propagates to caller without retry', async t =>
 
 test('schedule pending changes and same-value updates keep their card and version', async () => {
   const state = { id: 'schedule-test', deviceId: 'dog-002', phase: 'draft', draft: {} };
-  let output = { intent: 'create_schedule', mode: 'new', target_device: { name: '一号狗' }, route,
+  let output = { intent: 'create_schedule', mode: 'new', target_device: { name: '一号狗' }, route, detections: ['leaves'],
     recurrence: { cron: '0 8 * * *', timeZone: 'Asia/Shanghai', startsOn: '2099-01-01', endsOn: null } };
   let proposals = 0;
   const schedules = { enabled: true, async propose(draft) {

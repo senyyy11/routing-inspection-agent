@@ -110,7 +110,7 @@ h1 { font: 600 clamp(29px, 5vw, 47px)/1.25 Georgia, "Songti SC", SimSun, serif; 
 .composer textarea { display: block; resize: none; width: 100%; padding: 13px 16px 2px; background: transparent; color: #292720; border: none; line-height: 1.5; outline: 0; }
 .composer textarea::placeholder { color: #786f62; }
 .composer textarea:focus-visible { outline: 0; }
-.composer-actions { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 1px 8px 8px 12px; }
+.composer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 44px; padding: 1px 8px 8px 12px; }
 .quiet, .decision button, .area-picker button { display: inline-flex; align-items: center; gap: 6px; border: 1px solid #e9e3d9; border-radius: 8px; background: #faf8f3; padding: 5px 8px; color: #5c5347; font-size: 12px; }
 .quiet:hover, .decision button:hover, .area-picker button:hover { background: #f1ece3; }
 .composer-model { margin-left: auto; min-width: 0; max-width: 62%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11px; }
@@ -219,3 +219,15 @@ h1 { font: 600 clamp(29px, 5vw, 47px)/1.25 Georgia, "Songti SC", SimSun, serif; 
 .thinking-stream-label { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
 .thinking-stream-text { margin: 0; font: 12px/1.55 inherit; color: #575248; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; }
 @media (prefers-reduced-motion: reduce) { .thinking-panel, .thinking-toggle { transition: none; } .thinking-indicator--active { animation: none; } }
+.voice-notice { margin-bottom: 7px; }
+.voice-toggle { color: var(--muted); }
+.voice-toggle--on { border-color: #d8c8b6; background: #f6efe6; color: #5b4534; }
+.voice-stop { border-color: #dfbeb4; background: #fbf0ec; color: var(--accent-dark); }
+.voice-btn { gap: 6px; }
+.voice-btn--recording { border-color: #c55746; background: #fce5df; color: #861f15; font-variant-numeric: tabular-nums; }
+.voice-dot { width: 8px; height: 8px; border-radius: 50%; background: #c53425; flex: none; animation: pulse 1s ease-in-out infinite alternate; }
+.voice-btn--busy { color: var(--muted); }
+.message-voice-actions { margin-top: 8px; display: flex; align-items: center; gap: 6px; }
+.voice-replay, .message-replay { padding: 3px 8px; font-size: 11px; color: var(--muted); }
+.voice-replay--active { border-color: #dfbeb4; background: #fbf0ec; color: var(--accent-dark); }
+@media (prefers-reduced-motion: reduce) { .voice-dot { animation: none; } }

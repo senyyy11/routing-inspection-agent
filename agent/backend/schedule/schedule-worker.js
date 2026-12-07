@@ -96,13 +96,13 @@ export function scheduleWorker(store, device, clock = () => new Date(), loadCata
               WHERE schedule_id=$1 AND route_snapshot IS NOT NULL AND planned_at<$2
               ORDER BY planned_at DESC, schedule_version DESC LIMIT 1`, [rule.id, planned]);
             const before = previous?.route_snapshot?.points ?? rule.config.routeSnapshot?.names
-              ?? rule.config.command.points.map(point => ({ id: point.pointId, name: catalog.points.find(item => item.id === point.pointId)?.name ?? '已移除点位' }));
+              ?? rule.config.command.points.map(point => ({ id: point.pointId, name: catalog.points.find(item => (item.point_id ?? item.id) === point.pointId)?.name ?? '已移除点位' }));
             const points = (prepared.locations ?? []).map(point => ({ id: point.point_id, name: point.name }));
             const beforeIds = new Set(before.map(point => point.id));
             const currentIds = new Set(points.map(point => point.id));
             const added = points.filter(point => !beforeIds.has(point.id)).map(point => point.name);
             const removed = before.filter(point => !currentIds.has(point.id))
-              .map(point => pointLabel(catalog.points.find(item => item.id === point.id)?.name ?? point.name));
+              .map(point => pointLabel(catalog.points.find(item => (item.point_id ?? item.id) === point.id)?.name ?? point.name));
             const notices = (prepared.notices ?? []).filter(item => item.code !== 'PART_EMPTY');
             const summary = [added.length && `新增点位：${added.join('、')}`, removed.length && `移除点位：${removed.join('、')}`]
               .filter(Boolean).join('；');
@@ -224,7 +224,12 @@ export function scheduleWorker(store, device, clock = () => new Date(), loadCata
         reason = '下发连接不可用';
       } else {
         receipt = await device.call(rule.device_id, 'create', {
-          ...run.command, taskId, startAt: run.planned_at.toISOString(), is_daily: false, source_id: AGENT_SOURCE_ID
+          ...run.command,
+          global_detections: Array.isArray(run.command.global_detections) ? run.command.global_detections : [],
+          taskId,
+          startAt: run.planned_at.toISOString(),
+          is_daily: false,
+          source_id: AGENT_SOURCE_ID
         });
         if (receipt.status !== 'rejected' && (receiptTaskId(receipt) ?? receipt.run_id) === taskId
           && createdStatuses.includes(receipt.status)) {
@@ -322,8 +327,15 @@ export function scheduleWorker(store, device, clock = () => new Date(), loadCata
       else {
         const timing = rule.config.timing;
         const executeTime = timing.executeTime ?? `${String(timing.hour).padStart(2, '0')}:${String(timing.minute).padStart(2, '0')}`;
-        receipt = await device.call(rule.device_id, 'create', { ...rule.config.command, taskId,
-          startAt: (first ?? now).toISOString(), is_daily: true, execute_time: executeTime, source_id: AGENT_SOURCE_ID });
+        receipt = await device.call(rule.device_id, 'create', {
+          ...rule.config.command,
+          global_detections: Array.isArray(rule.config.command.global_detections) ? rule.config.command.global_detections : [],
+          taskId,
+          startAt: (first ?? now).toISOString(),
+          is_daily: true,
+          execute_time: executeTime,
+          source_id: AGENT_SOURCE_ID
+        });
         if (receipt.status !== 'rejected' && (receiptTaskId(receipt) ?? taskId) === taskId && createdStatuses.includes(receipt.status)) {
           await db.query(`UPDATE inspection_schedules SET device_task_id=$2,device_sync_state='synced',failures=0 WHERE id=$1`, [rule.id, taskId]);
           rule.device_sync_state = 'synced';

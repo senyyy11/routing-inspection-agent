@@ -21,12 +21,14 @@ import { createConversationSummarizer } from './agent/memory/summarizer.js';
 import { createContextAssembler } from './agent/memory/context-assembler.js';
 import { createInterpreter, createLoopPlanner, createStreamingChat, createSummarizerFn } from './llm/chat-client.js';
 import { createEmbeddingClient } from './llm/embedding-client.js';
+import { createVoiceClient } from './llm/voice-client.js';
+import { createVoiceService } from './backend/voice-service.js';
 
 export async function start(env = process.env, { demo = false } = {}) {
   const config = loadConfig(env, { demo });
   const catalog = demo
     ? demoCatalog
-    : { ...demoCatalog, devices: config.gatewayDevices, points: [], defaultRoute: [], environment: 'live' };
+    : { ...demoCatalog, devices: config.gatewayDevices, environment: 'live' };
   const ca = config.mqtt.caFile ? await readFile(config.mqtt.caFile) : undefined;
   const metrics = createMetrics();
   const store = await openStore(config.databaseUrl, { demo, baseCatalog: catalog });
@@ -116,6 +118,13 @@ export async function start(env = process.env, { demo = false } = {}) {
     if (scheduleEnabled) {
       stopScheduleQueue = await startScheduleQueue(config.databaseUrl, worker);
     }
+    const voiceClient = createVoiceClient(config.voice, { metrics });
+    const voiceService = createVoiceService({
+      config: config.voice,
+      voiceClient,
+      loadCatalog,
+      metrics
+    });
     let closing;
     const server = createHttpServer(conversations, async () => {
       if (closing || !device.isReady()) return false;
@@ -123,7 +132,7 @@ export async function start(env = process.env, { demo = false } = {}) {
         await store.ping();
         return !closing && device.isReady();
       } catch { return false; }
-    }, schedules, { metrics, devRebuildUi: config.ui.devRebuild });
+    }, schedules, { metrics, devRebuildUi: config.ui.devRebuild, voice: voiceService });
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(config.port, '127.0.0.1', resolve);

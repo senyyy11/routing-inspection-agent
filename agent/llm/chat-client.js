@@ -337,6 +337,22 @@ function extractTaskMemoryTexts(taskMemList) {
   });
 }
 
+function buildModelCatalog(catalog) {
+  if (!catalog) return undefined;
+  return {
+    devices: catalog.devices ?? [],
+    detections: catalog.detections ?? {},
+    ...(catalog.detectionCatalog && { detectionCatalog: catalog.detectionCatalog }),
+    ...(Array.isArray(catalog.defaultRoutes) && {
+      defaultRoutes: catalog.defaultRoutes.map(({ id, name, aliases }) => ({
+        id,
+        name,
+        ...(Array.isArray(aliases) && aliases.length ? { aliases } : {})
+      }))
+    })
+  };
+}
+
 function extractObservationMentionTexts(observations) {
   const texts = [];
   for (const obs of observations ?? []) {
@@ -346,13 +362,13 @@ function extractObservationMentionTexts(observations) {
     for (const point of data.points ?? []) {
       if (typeof point === 'string') texts.push(point);
       else if (point && typeof point === 'object') {
-        for (const field of [point.name, point.number, point.region]) {
+        for (const field of [point.name, point.number, point.region, ...(Array.isArray(point.regions) ? point.regions : [])]) {
           if (typeof field === 'string' && field) texts.push(field);
         }
       }
     }
     for (const cand of data.candidates ?? []) {
-      for (const field of [cand?.name, cand?.number, cand?.region]) {
+      for (const field of [cand?.name, cand?.number, cand?.region, ...(Array.isArray(cand?.regions) ? cand.regions : [])]) {
         if (typeof field === 'string' && field) texts.push(field);
       }
     }
@@ -445,9 +461,7 @@ export function createLoopPlanner(envOrConfig, { fetch: fetchImpl = null, metric
       });
     }
 
-    const modelCatalog = catalog
-      ? { devices: catalog.devices ?? [], detections: catalog.detections ?? {} }
-      : undefined;
+    const modelCatalog = buildModelCatalog(catalog);
     const contextPayload = {
       step,
       maxSteps,
@@ -644,7 +658,7 @@ export function createSummarizerFn(envOrConfig, { fetch: fetchImpl = null, metri
 }
 
 export function createInterpreter(catalog, envOrConfig, { fetch: fetchImpl = null, metrics } = {}) {
-  const modelCatalog = { devices: catalog.devices, detections: catalog.detections };
+  const modelCatalog = buildModelCatalog(catalog);
   const client = createChatClient(envOrConfig, { fetch: fetchImpl, metrics });
   return async function interpret(request) {
     if (!client.isConfigured()) return { error: '当前未配置模型，自由文本暂不可用。你仍可使用页面上的明确操作。' };

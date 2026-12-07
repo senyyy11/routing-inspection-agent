@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { runtimeCatalog } from '../backend/catalog.js';
+import { defaultRoutes, pointSeeds, runtimeCatalog } from '../backend/catalog.js';
 import { deviceTopics } from '../backend/protocol/adapter.js';
 import { start } from '../server.js';
 import mqtt from 'mqtt';
 import { openStore } from '../backend/store/store.js';
 
-test('live startup never supplies a demo device, point, route or broker', async () => {
+test('live startup never supplies a demo device or broker, while retaining real points and default routes', async () => {
   const live = runtimeCatalog({});
-  assert.deepEqual([live.devices, live.points, live.defaultRoute], [[], [], []]);
+  assert.deepEqual(live.devices, []);
+  assert.equal(live.environment, 'live');
+  assert.equal(live.points.length, pointSeeds.length);
+  assert.equal(live.defaultRoutes.length, defaultRoutes.length);
+  assert.deepEqual(live.defaultRoute, defaultRoutes[0].points);
   const devices = [{ id: 'field-01', name: '现场设备' }];
   assert.deepEqual(runtimeCatalog({ GATEWAY_DEVICES: JSON.stringify(devices) }).devices, devices);
   for (const value of ['[{"id":"+/all","name":"危险"}]', JSON.stringify([...devices, ...devices])]) {
@@ -52,8 +56,9 @@ test('live entry queries a gateway over MQTT 5 and cannot share its database wit
       const base = 'http://127.0.0.1:' + app.server.address().port;
       const home = await (await fetch(base + '/api/chats')).json();
       assert.equal(home.catalog.environment, 'live');
-      assert.deepEqual(home.catalog.points, []);
-      assert.deepEqual(home.catalog.defaultRoute, []);
+      assert.equal(home.catalog.points.length, pointSeeds.length);
+      assert.equal(home.catalog.defaultRoutes.length, defaultRoutes.length);
+      assert.deepEqual(home.catalog.defaultRoute, defaultRoutes[0].points);
       assert.deepEqual(home.catalog.devices.map(d => d.id), [id]);
       const overview = await (await fetch(base + '/api/device-overview?deviceId=' + id)).json();
       assert.match(overview.text, /现场设备：空闲/);

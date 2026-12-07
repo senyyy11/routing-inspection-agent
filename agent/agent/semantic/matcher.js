@@ -5,12 +5,21 @@ const DEFAULT_MIN_SCORE = 0.55;
 const DEFAULT_TOP_K = 4;
 const DEFAULT_ALPHA = 0.7;
 
+function regionsOf(point) {
+  if (!point || typeof point !== 'object') return [];
+  if (Array.isArray(point.regions) && point.regions.length > 0) {
+    return point.regions.filter(r => typeof r === 'string' && r.trim()).map(r => r.trim());
+  }
+  const single = point.region ?? point.area;
+  return typeof single === 'string' && single.trim() ? [single.trim()] : [];
+}
+
 function filterEligiblePoints(points = [], { deviceId, region } = {}) {
   return (Array.isArray(points) ? points : []).filter(point => (
     point
     && point.status !== 'disabled'
-    && (!region || (point.region ?? point.area) === region)
-    && (!deviceId || !Array.isArray(point.available_on) || point.available_on.includes(deviceId))
+    && (!region || regionsOf(point).includes(region))
+    && (!deviceId || !Array.isArray(point.available_on) || point.available_on.length === 0 || point.available_on.includes(deviceId))
   ));
 }
 
@@ -147,8 +156,10 @@ export function createSemanticMatcher({
       point_id: hit.metadata.point_id,
       name: hit.metadata.name,
       number: hit.metadata.number,
+      regions: hit.metadata.regions ?? (hit.metadata.region ? [hit.metadata.region] : []),
       region: hit.metadata.region,
       type: hit.metadata.type,
+      capabilities: hit.metadata.capabilities ?? [],
       detection: hit.metadata.detection,
       aliases: hit.metadata.aliases,
       score: hit.score,
@@ -271,20 +282,25 @@ export function createSemanticMatcher({
     });
     const intents = [...intentMap.values()].sort((a, b) => b.score - a.score || a.intent.localeCompare(b.intent));
 
-    const points = pointRes.results.map(hit => ({
-      point_id: hit.metadata.point_id,
-      name: hit.metadata.name,
-      number: hit.metadata.number,
-      region: hit.metadata.region,
-      type: hit.metadata.type,
-      detection: hit.metadata.detection,
-      aliases: hit.metadata.aliases,
-      inScope: uiScopeArea ? hit.metadata.region === uiScopeArea : true,
-      score: hit.score,
-      cosineScore: hit.cosineScore,
-      lexicalScore: hit.lexicalScore,
-      match_by: pointRes.degraded ? 'semantic_lexical' : 'semantic_vector'
-    }));
+    const points = pointRes.results.map(hit => {
+      const pointRegions = hit.metadata.regions ?? (hit.metadata.region ? [hit.metadata.region] : []);
+      return {
+        point_id: hit.metadata.point_id,
+        name: hit.metadata.name,
+        number: hit.metadata.number,
+        regions: pointRegions,
+        region: hit.metadata.region,
+        type: hit.metadata.type,
+        capabilities: hit.metadata.capabilities ?? [],
+        detection: hit.metadata.detection,
+        aliases: hit.metadata.aliases,
+        inScope: uiScopeArea ? (pointRegions.includes(uiScopeArea) || hit.metadata.region === uiScopeArea) : true,
+        score: hit.score,
+        cosineScore: hit.cosineScore,
+        lexicalScore: hit.lexicalScore,
+        match_by: pointRes.degraded ? 'semantic_lexical' : 'semantic_vector'
+      };
+    });
 
     const detections = detectionRes.results.map(hit => ({
       code: hit.metadata.code,
@@ -312,6 +328,9 @@ export function createSemanticMatcher({
       if (point.name) anchorSet.add(point.name);
       if (point.number) anchorSet.add(point.number);
       if (point.region) anchorSet.add(point.region);
+      for (const r of point.regions ?? []) {
+        if (r) anchorSet.add(r);
+      }
       for (const alias of point.aliases ?? []) {
         if (alias) anchorSet.add(alias);
       }

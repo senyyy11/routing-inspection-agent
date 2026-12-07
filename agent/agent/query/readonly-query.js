@@ -5,8 +5,12 @@ import { resolveQueryRef } from './query-reference.js';
 import { queryRegistry } from './query-readers.js';
 import { currentTaskAttributes, deviceCurrentResults } from './current-device-task.js';
 import { queryCatalog, queryHelp, validateQueries } from '../../llm/output-validator.js';
+import { capabilitiesOf } from '../semantic/location-resolver.js';
+import { catalogDetectionDefs, getDefaultRoutes } from '../route/route-selector.js';
 
 export { queryCatalog, queryHelp, validateQueries };
+
+const isRealPointNumber = value => typeof value === 'string' && /^\d+-\d+$/.test(value);
 
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 function occurrenceOnLocal(rule, day) {
@@ -32,7 +36,7 @@ const labels = Object.fromEntries(Object.entries(queryRegistry).map(([subject, v
 
 export function safeQueryText(text, identifiers = []) {
   let safe = String(text ?? '');
-  for (const id of [...new Set(identifiers.filter(id => typeof id === 'string' && id.length > 3))].sort((a, b) => b.length - a.length)) {
+  for (const id of [...new Set(identifiers.filter(id => typeof id === 'string' && id.length > 3 && !isRealPointNumber(id)))].sort((a, b) => b.length - a.length)) {
     safe = safe.replaceAll(id, '该对象');
   }
   return safe.replace(/\b(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{8}|p\d+|task_id|draft_id|subject|attribute)\b/gi, '该对象');
@@ -145,14 +149,28 @@ export async function readQueries(queries, context, legacy) {
       }
       if (resolved.status === 'ok') resolved = resolveQueryRef(query, { session, tasks, draftHistory: drafts, schedules, devices, now, zone, legacy });
     }
-    const defaultRoute = query.subject === 'route_config' ? catalog.defaultRoute.map(id => catalog.points.find(point => point.id === id))
-      .filter(Boolean).map(point => ({ ...point, skill: catalog.detections[point.detection] })) : [];
-    if (query.subject === 'route_config') resolved.label += `（共 ${defaultRoute.length} 个点位）`;
+    const defs = catalogDetectionDefs(catalog);
+    const defaultRoutes = query.subject === 'route_config' ? getDefaultRoutes(catalog).map(r => ({
+      ...r,
+      points: r.points.map(id => catalog.points.find(point => (point.point_id ?? point.id) === id))
+        .filter(Boolean)
+        .map(point => ({
+          ...point,
+          skill: capabilitiesOf(point).map(code => defs[code]?.name ?? catalog.detections?.[code] ?? code).join('、')
+        }))
+    })) : [];
+    const defaultRoute = defaultRoutes[0]?.points ?? [];
+    if (query.subject === 'route_config') {
+      resolved.label += defaultRoutes.length > 1
+        ? `（共 ${defaultRoutes.length} 条）`
+        : `（共 ${defaultRoute.length} 个点位）`;
+    }
     if (query.subject === 'device' && devices.length === 1 && resolved.status === 'ok') resolved.label = devices[0].name;
     if (query.subject === 'session' && supported.length === 1 && resolved.status === 'ok') resolved.label = entry.attributes[supported[0]].label;
     trace?.('query_reference', { query, status: resolved.status, selected: resolved.item?.id, candidates: resolved.choices?.map(option => option.item.id) ?? [] });
     const identifiers = [...tasks.flatMap(item => [item.id, item.taskId]), ...schedules.map(item => item.id), ...drafts.map(item => item.id),
-      session.pending?.id, ...catalog.devices.map(item => item.id), ...catalog.points.map(item => item.id)];
+      session.pending?.id, ...catalog.devices.map(item => item.id),
+      ...catalog.points.map(item => item.id).filter(id => !isRealPointNumber(id))];
     const safe = text => safeQueryText(text, identifiers);
     const result = { status: resolved.status, subject_label: safe(resolved.label), values: [] };
     if (resolved.error) result.values.push({ label: '', value: safe(resolved.error) });
@@ -168,7 +186,7 @@ export async function readQueries(queries, context, legacy) {
     if (resolved.status === 'ok') for (const attribute of supported) {
       const reader = entry.attributes[attribute];
       let read;
-      try { read = await reader.read({ ...context, query, legacy, now, zone, devices, item: resolved.item, once, defaultRoute, scheduleRows: schedules }); }
+      try { read = await reader.read({ ...context, query, legacy, now, zone, devices, item: resolved.item, once, defaultRoute, defaultRoutes, scheduleRows: schedules }); }
       catch (error) {
         trace?.('query_error', { subject: query.subject, attribute, code: error.code ?? error.name });
         read = { status: 'unsupported', value: '暂时无法读取这项信息' };

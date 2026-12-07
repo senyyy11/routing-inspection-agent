@@ -1,5 +1,5 @@
-import { filterPoints, validateFilters } from '../route/route-selector.js';
-import { resolveLocation } from '../semantic/location-resolver.js';
+import { catalogDetectionDefs, filterPoints, validateFilters } from '../route/route-selector.js';
+import { capabilitiesOf, regionsOf, resolveLocation } from '../semantic/location-resolver.js';
 import { inspectionSkill, priorityLabel, priorityLabels } from '../inspection-skill.js';
 import { normalizeTaskStatus, scheduleRunLabels, taskLabels, taskStateLabel, terminalTask } from '../task-state.js';
 import { queryTime, routeDescription, scheduleStates } from './query-reference.js';
@@ -12,6 +12,36 @@ const names = points => points.map(point => point.name ?? point).join(' → ');
 const skills = points => points.filter(point => point.skill).map(point => `${point.name}：${point.skill}`).join('；') || missing;
 const attr = (label, read) => ({ label, read });
 const scheduleRun = { ...scheduleRunLabels, dispatched: '已下发', unknown: '待核实' };
+
+function taskDetectionsText(item, catalog) {
+  const details = item.details ?? item.summary ?? {};
+  const pts = details.locations ?? details.points ?? [];
+  const defs = catalogDetectionDefs(catalog);
+  const pointParts = pts
+    .filter(p => (Array.isArray(p.detections) && p.detections.length) || p.skill)
+    .map(p => `${p.name}：${p.skill || p.detections.map(c => defs[c]?.name ?? catalog?.detections?.[c] ?? c).join('、')}`);
+  const globalCodes = details.global_detections ?? item.command?.global_detections ?? [];
+  const globalLabels = Array.isArray(details.globalDetectionLabels) && details.globalDetectionLabels.length
+    ? details.globalDetectionLabels
+    : [
+      ...globalCodes.map(c => `${defs[c]?.name ?? catalog?.detections?.[c] ?? c}检测（全程）`),
+      ...(defs.fire?.enabled !== false ? ['火情检测（默认全程开启）'] : [])
+    ];
+  const parts = [];
+  if (pointParts.length) parts.push(`点位检测：${pointParts.join('；')}`);
+  if (globalLabels.length) parts.push(`全局任务：${globalLabels.join('、')}`);
+  return parts.join('；') || missing;
+}
+
+function capabilitySummaryNote(catalog) {
+  const defs = catalogDetectionDefs(catalog);
+  const globalOpts = Object.values(defs).filter(d => d.enabled !== false && d.scope === 'global').map(d => `${d.name}检测（全程）`);
+  const alwaysOn = Object.values(defs).filter(d => d.enabled !== false && d.scope === 'always_on').map(d => `${d.name}检测（默认全程开启）`);
+  const parts = [];
+  if (globalOpts.length) parts.push(`全局可选能力：${globalOpts.join('、')}`);
+  if (alwaysOn.length) parts.push(`默认全程开启：${alwaysOn.join('、')}`);
+  return parts.length ? `\n${parts.join('；')}。` : '';
+}
 
 function savedPriority(item) {
   const details = item.details ?? item.summary;
@@ -80,15 +110,43 @@ const deviceRead = (label, read, action = 'device_status') => attr(label, async 
     value: lines.length === 1 ? lines[0].value : lines.map(line => `${line.name}：${line.value}`).join('\n') || '没有已配置的设备' };
 });
 
-const pointLine = (point, catalog) => `${point.name}（${[point.number, point.region ?? point.area].filter(Boolean).join('，')}） · ${catalog.detections[point.detection] ?? '检测项未配置'}`;
+const pointLine = (point, catalog) => {
+  const defs = catalogDetectionDefs(catalog);
+  const regions = regionsOf(point).join('、') || point.region || point.area || '';
+  const caps = capabilitiesOf(point);
+  const capText = caps.length
+    ? caps.map(c => defs[c]?.name ?? catalog.detections?.[c] ?? c).join('、')
+    : '仅支持全局检测';
+  return `${point.name}（${[point.number, regions].filter(Boolean).join('，')}） · ${capText}`;
+};
 
 export const queryRegistry = {
   route_config: { label: '默认路线', attributes: {
-    points: attr('点位', c => `创建任务时可以使用这条路线：${names(c.defaultRoute) || '暂无点位'}`),
-    point_count: attr('点位数量', c => `共 ${c.defaultRoute.length} 个点位`),
-    order: attr('执行顺序', c => names(c.defaultRoute) || '暂无点位'),
+    points: attr('点位', c => {
+      if ((c.defaultRoutes?.length ?? 0) > 1) {
+        return c.defaultRoutes.map(r => `${r.name}（共 ${r.points.length} 个点位）：${names(r.points) || '暂无点位'}`).join('\n');
+      }
+      return `创建任务时可以使用这条路线：${names(c.defaultRoute) || '暂无点位'}`;
+    }),
+    point_count: attr('点位数量', c => {
+      if ((c.defaultRoutes?.length ?? 0) > 1) {
+        return c.defaultRoutes.map(r => `${r.name}共 ${r.points.length} 个点位`).join('；');
+      }
+      return `共 ${c.defaultRoute.length} 个点位`;
+    }),
+    order: attr('执行顺序', c => {
+      if ((c.defaultRoutes?.length ?? 0) > 1) {
+        return c.defaultRoutes.map(r => `${r.name}：${names(r.points) || '暂无点位'}`).join('\n');
+      }
+      return names(c.defaultRoute) || '暂无点位';
+    }),
     default_priority: attr('任务优先级默认为', c => ({ value: priorityLabels[(c.catalog.skills?.inspection ?? inspectionSkill).default_priority], note: '创建任务时可以另行指定优先级' })),
-    detection_items: attr('检测项', c => skills(c.defaultRoute))
+    detection_items: attr('检测项', c => {
+      const routeText = (c.defaultRoutes?.length ?? 0) > 1
+        ? c.defaultRoutes.map(r => `${r.name}：${skills(r.points)}`).join('\n')
+        : skills(c.defaultRoute);
+      return routeText + capabilitySummaryNote(c.catalog);
+    })
   } },
   task: { label: '任务', reference: true, attributes: {
     name: attr('任务名称', c => c.item.summary?.name ?? `${routeDescription(c.item.summary?.route)}任务`),
@@ -109,7 +167,7 @@ export const queryRegistry = {
     }),
     route: attr('路线', c => savedRoute(c.item)),
     priority: attr('优先级', c => savedPriority(c.item)),
-    detection_items: attr('检测项', c => skills((c.item.details ?? c.item.summary)?.points ?? [])),
+    detection_items: attr('检测项', c => taskDetectionsText(c.item, c.catalog)),
     result: attr('巡检结果', c => {
       const result = c.item.result ?? c.item.summary?.result;
       return Array.isArray(result) ? result.join('；') || '没有记录巡检结果' : result ?? c.item.reason ?? '平台没有保存巡检结果';
@@ -123,7 +181,7 @@ export const queryRegistry = {
   draft: { label: '待确认任务', reference: true, attributes: {
     route: attr('路线', c => savedRoute(c.item)),
     priority: attr('优先级', c => savedPriority(c.item)),
-    params: attr('参数', c => `${c.item.details?.time ?? '时间未指定'} · ${c.item.details?.count ?? 1} 次 · ${savedPriority(c.item)}`),
+    params: attr('参数', c => `${c.item.details?.time ?? '时间未指定'} · ${c.item.details?.count ?? 1} 次 · ${savedPriority(c.item)} · ${taskDetectionsText(c.item, c.catalog)}`),
     status: attr('状态', taskStatus),
     expires_at: attr('确认截止时间', c => queryTime(c.item.expiresAt, c.zone, c.now) || missing)
   } },
@@ -161,7 +219,9 @@ export const queryRegistry = {
       const points = filterPoints(c.catalog, device?.id, checked.filters);
       const areas = checked.filters.area?.join('、');
       return `${device?.name ?? '当前设备'}有 ${points.length} 个可用点位${areas ? `（${areas}）` : ''}${points.length ? '。\n' : '。'}`
-        + points.slice(0, 12).map(point => pointLine(point, c.catalog)).join('\n') + (points.length > 12 ? '\n可以指定区域或点位名称继续查询。' : '');
+        + points.slice(0, 20).map(point => pointLine(point, c.catalog)).join('\n')
+        + (points.length > 20 ? '\n可以指定区域或点位名称继续查询。' : '')
+        + capabilitySummaryNote(c.catalog);
     }),
     detail: attr('点位信息', c => {
       const descriptions = c.legacy?.locations ?? (c.query.ref.kind === 'named' ? [c.query.ref.value] : []);
@@ -174,11 +234,12 @@ export const queryRegistry = {
         { scope_area: c.uiScopeArea ?? c.legacy?.area, thresholds: catalog.locationThresholds }));
       const value = locationResults.map(result => {
         const candidates = result.candidates.map(point => `${point.name}（${point.region}）`).join('、');
-        if (result.status === 'resolved') return `「${result.query}」对应${pointLine(points.find(point => point.id === result.candidates[0].point_id), catalog)}`;
+        if (result.status === 'resolved') return `「${result.query}」对应${pointLine(points.find(point => (point.point_id ?? point.id) === result.candidates[0].point_id), catalog)}`;
         if (result.status === 'out_of_scope') return `「${result.query}」在限定范围之外：${candidates}`;
         return `${result.status === 'ambiguous' ? '需要核对' : '没有找到'}「${result.query}」${candidates ? `，可查看${candidates}` : ''}`;
-      }).join('\n');
-      const scopeOptions = [...new Set(locationResults.filter(result => result.status === 'out_of_scope').flatMap(result => result.candidates.map(p => p.region)))];
+      }).join('\n') + (locationResults.some(r => r.status === 'resolved') ? capabilitySummaryNote(catalog) : '');
+      const scopeOptions = [...new Set(locationResults.filter(result => result.status === 'out_of_scope')
+        .flatMap(result => result.candidates.flatMap(p => p.regions?.length ? p.regions : [p.region].filter(Boolean))))];
       return { value, status: locationResults.every(r => r.status === 'resolved') ? 'ok'
         : locationResults.some(r => r.status === 'ambiguous') ? 'need_clarification' : 'not_found', extra: { locationResults, scopeOptions } };
     })
@@ -231,7 +292,7 @@ export const queryRegistry = {
     scope_area: attr('当前选定区域', c => {
       const area = c.uiScopeArea || null;
       if (area) return `${area}（用于限定点位名称解析）`;
-      const regions = [...new Set(c.catalog.points.map(point => point.region ?? point.area))].filter(Boolean);
+      const regions = [...new Set(c.catalog.points.flatMap(regionsOf))].filter(Boolean);
       return `未限定（不限区域${regions.length ? `；可选区域：${regions.join('、')}` : ''}）`;
     }),
     target_device: attr('当前目标设备', c => {

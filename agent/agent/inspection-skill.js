@@ -2,7 +2,7 @@ import { priorities } from '../llm/output-validator.js';
 
 export { priorities };
 export const inspectionSkill = { name: '巡检', default_priority: 'normal',
-  required_slots: ['target_device', 'skill', 'route', 'execute_at', 'priority'],
+  required_slots: ['target_device', 'skill', 'route', 'task_detections', 'execute_at', 'priority'],
   defaults: { execute_at: 'immediate', priority: 'normal' } };
 export const priorityLabels = { low: '低', normal: '普通', high: '高' };
 

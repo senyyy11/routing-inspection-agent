@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { RouteStops } from './route-stops.jsx';
+import { RouteStops, formatGlobalDetections } from './route-stops.jsx';
 import { inspectionSkill, priorityLabel, priorityLabels as priorities } from '../agent/inspection-skill.js';
 import { scheduleRunLabels } from '../agent/task-state.js';
 
@@ -19,11 +19,21 @@ function formatTime(value, timeZone) {
   return value ? new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short', timeZone }).format(new Date(value)) : '—';
 }
 
+function pointAvailableOn(point, deviceId) {
+  return !Array.isArray(point.available_on) || point.available_on.length === 0 || point.available_on.includes(deviceId);
+}
+
+function supportsWindowDetection(point) {
+  if (Array.isArray(point.capabilities)) return point.capabilities.includes('window');
+  return point.detection === 'window';
+}
+
 export function ScheduleSummary({ details, route }) {
   return <>
     {route ?? <RouteStops details={details} />}
     <dl>
       <dt>设备</dt><dd>{details.device}</dd>
+      <dt>全局任务</dt><dd>{formatGlobalDetections(details)}</dd>
       <dt>规则</dt><dd>{details.recurrence}</dd>
       {details.previousPoints?.length > 0 && <><dt>原路线</dt><dd>{details.previousPoints.join(' → ')}</dd></>}
       <dt>有效期</dt><dd>{details.startsOn} 起 · {details.endsOn ? '至 ' + details.endsOn : '直到手动取消'}</dd>
@@ -42,6 +52,14 @@ function ScheduleForm({ catalog, deviceId, rule, siteTimeZone, onPreview, onClos
   const [targetDevice, setTargetDevice] = useState(rule?.device_id ?? deviceId);
   const [points, setPoints] = useState(() => config?.command.points.map(point => point.pointId) ?? []);
   const [editPoints, setEditPoints] = useState(!rule);
+  const [detectWindow, setDetectWindow] = useState(() => Boolean(
+    config?.command?.points?.some(point =>
+      Array.isArray(point.detections) ? point.detections.includes('window') : point.detection === 'window'
+    )
+  ));
+  const [detectLeaves, setDetectLeaves] = useState(() => Boolean(
+    config?.command?.global_detections?.includes('leaves')
+  ));
   const [noEnd, setNoEnd] = useState(config?.timing.endsOn === null);
   const [hour, setHour] = useState(config ? String(config.timing.hour).padStart(2, '0') + ':' + String(config.timing.minute).padStart(2, '0') : '08:00');
   const [weekdays, setWeekdays] = useState(config?.timing.cron.split(' ').at(-1) ?? '*');
@@ -49,12 +67,35 @@ function ScheduleForm({ catalog, deviceId, rule, siteTimeZone, onPreview, onClos
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const [h, m] = hour.split(':').map(Number);
+    const pointParams = editPoints ? points.map(pointId => {
+      const point = catalog.points.find(item => item.id === pointId);
+      return detectWindow && point && supportsWindowDetection(point)
+        ? { point: pointId, detections: ['window'] }
+        : { point: pointId };
+    }) : undefined;
+    const hasPerPointWindow = Boolean(pointParams?.some(item => item.detections?.length));
+    const globalDetections = detectLeaves ? ['leaves'] : [];
+    const selectedDetections = [
+      ...(detectWindow ? ['window'] : []),
+      ...(detectLeaves ? ['leaves'] : [])
+    ];
+    const detectionParams = editPoints
+      ? (hasPerPointWindow
+          ? { global_detections: globalDetections }
+          : globalDetections.length
+            ? { detections: globalDetections, global_detections: globalDetections }
+            : { detections: ['routine'], global_detections: [] })
+      : {
+          detections: selectedDetections.length ? selectedDetections : ['routine'],
+          global_detections: globalDetections,
+          taskDetections: null
+        };
     onPreview({
       deviceId: form.get('device'),
       ...(rule && { scheduleId: rule.id, baseVersion: rule.version }),
       recurrence: { cron: `${m} ${h} * * ${weekdays}`, timeZone: form.get('zone'),
         startsOn: form.get('start'), endsOn: noEnd ? null : form.get('end') },
-      params: { ...(editPoints && { points: points.map(point => ({ point })) }), count: Number(form.get('count')),
+      params: { ...(editPoints && { points: pointParams }), ...detectionParams, count: Number(form.get('count')),
         ...(form.get('priority') && { priority: form.get('priority') }) }
     });
   }
@@ -75,12 +116,18 @@ function ScheduleForm({ catalog, deviceId, rule, siteTimeZone, onPreview, onClos
     <label>优先级<select name="priority" defaultValue="">
       <option value="">{config ? '沿用已确认优先级' : `技能默认（${priorities[(catalog.skills?.inspection ?? inspectionSkill).default_priority]}）`}</option>
       {Object.entries(priorities).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
+    <fieldset>
+      <legend>检测任务</legend>
+      <label><input type="checkbox" checked={detectWindow} onChange={event => setDetectWindow(event.target.checked)} />点位开关窗检测（仅对支持点位生效）</label>
+      <label><input type="checkbox" checked={detectLeaves} onChange={event => setDetectLeaves(event.target.checked)} />全程落叶检测（全局任务）</label>
+      <small>火情检测默认全程开启，无需单独勾选；若均不勾选则执行常规巡检。</small>
+    </fieldset>
     {rule && <label><input type="checkbox" checked={editPoints} onChange={event => setEditPoints(event.target.checked)} />改为手动指定点位</label>}
-    {editPoints && <><fieldset><legend>巡检点位</legend>{catalog.points.filter(point => !point.available_on || point.available_on.includes(targetDevice)
+    {editPoints && <><fieldset><legend>巡检点位</legend>{catalog.points.filter(point => pointAvailableOn(point, targetDevice)
       || points.includes(point.id)).map(point => <label key={point.id}>
       <input type="checkbox" checked={points.includes(point.id)} onChange={event => setPoints(previous =>
         event.target.checked ? [...previous, point.id] : previous.filter(id => id !== point.id))} />
-      {point.name} · {catalog.detections[point.detection]}{point.available_on && !point.available_on.includes(targetDevice) && ' · 当前设备不可用'}</label>)}
+      {point.name}{supportsWindowDetection(point) && ' · 支持开关窗'}{!pointAvailableOn(point, targetDevice) && ' · 当前设备不可用'}</label>)}
       {points.filter(id => !catalog.points.some(point => point.id === id)).map(id => <label key={id}>
         <input type="checkbox" checked onChange={() => setPoints(previous => previous.filter(pointId => pointId !== id))} />原点位 · 已不可用
       </label>)}

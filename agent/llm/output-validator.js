@@ -2,6 +2,7 @@ export const priorities = ['low', 'normal', 'high'];
 
 export const slotFields = {
   route: ['route', 'route_edit', 'points'],
+  task_detections: ['detections', 'detection', 'global_detections', 'point_assignments'],
   execute_at: ['execute_at', 'timing', 'startAt'],
   target_device: ['target_device', 'device'],
   priority: ['priority']
@@ -49,11 +50,25 @@ const safeText = value => typeof value === 'string' && value.trim() && value.len
 const safeTexts = value => Array.isArray(value) && value.every(safeText);
 const nonEmptyTexts = value => Array.isArray(value) && value.length > 0 && value.every(safeText);
 
-const explicitPoint = item => safeText(item) || (hasOnlyKeys(item, ['point', 'detection']) && safeText(item.point)
-  && (!Object.hasOwn(item, 'detection') || item.detection === undefined || safeText(item.detection)));
+const explicitPoint = item => safeText(item) || (hasOnlyKeys(item, ['point', 'detection', 'detections']) && safeText(item.point)
+  && (!Object.hasOwn(item, 'detection') || item.detection === undefined || safeText(item.detection))
+  && (!Object.hasOwn(item, 'detections') || item.detections === undefined || safeTexts(item.detections)));
 
 export const explicitPointName = item => typeof item === 'string' ? item : item?.point;
 export const explicitPointDetection = item => typeof item === 'string' ? undefined : item?.detection;
+export const explicitPointDetections = item => {
+  if (!item || typeof item === 'string') return [];
+  const list = [];
+  if (Array.isArray(item.detections)) {
+    for (const entry of item.detections) {
+      if (typeof entry === 'string' && entry.trim()) list.push(entry.trim());
+    }
+  }
+  if (typeof item.detection === 'string' && item.detection.trim() && !list.includes(item.detection.trim())) {
+    list.push(item.detection.trim());
+  }
+  return [...new Set(list)];
+};
 export const validFilters = value => hasOnlyKeys(value, ['area', 'detection']) && Object.values(value).every(safeTexts);
 export const pointLabel = value => String(value ?? '').replace(/\b(?:p\d+|point_id|selector|mode)\b/gi, '该点位');
 
@@ -61,8 +76,10 @@ export function validRoute(route) {
   return hasOnlyKeys(route, ['selectors', 'exclude']) && Array.isArray(route.selectors)
     && route.selectors.length >= 1 && route.selectors.length <= 10
     && (!Object.hasOwn(route, 'exclude') || safeTexts(route.exclude)) && route.selectors.every(selector =>
-      hasOnlyKeys(selector, ['mode', 'points', 'filters', 'order']) && ['all', 'default_route', 'explicit'].includes(selector.mode)
+      hasOnlyKeys(selector, ['mode', 'points', 'filters', 'order', 'route_id', 'route_name']) && ['all', 'default_route', 'explicit'].includes(selector.mode)
       && (!Object.hasOwn(selector, 'order') || ['configured', 'as_given'].includes(selector.order))
+      && (!Object.hasOwn(selector, 'route_id') || selector.route_id === undefined || (selector.mode === 'default_route' && safeText(selector.route_id)))
+      && (!Object.hasOwn(selector, 'route_name') || selector.route_name === undefined || (selector.mode === 'default_route' && safeText(selector.route_name)))
       && (selector.mode === 'explicit' ? Array.isArray(selector.points) && selector.points.length > 0 && selector.points.every(explicitPoint) : !Object.hasOwn(selector, 'points'))
       && (!Object.hasOwn(selector, 'filters') || validFilters(selector.filters)));
 }
@@ -209,6 +226,45 @@ export function validateOutput(input) {
       }
       result.target_device = target.ref ? { ref: 'focus' } : { name: target.name.trim() };
     }
+    if (Object.hasOwn(input, 'detections') && input.detections !== undefined) {
+      if (input.detections !== null && !safeTexts(input.detections)) {
+        throw new Error('detections 必须是字符串数组或 null。');
+      }
+      result.detections = input.detections === null ? null : [...new Set(input.detections.map(item => item.trim()))];
+    }
+    if (Object.hasOwn(input, 'global_detections') && input.global_detections !== undefined) {
+      if (!safeTexts(input.global_detections)) {
+        throw new Error('global_detections 必须是字符串数组。');
+      }
+      result.global_detections = [...new Set(input.global_detections.map(item => item.trim()))];
+    }
+    if (Object.hasOwn(input, 'point_assignments') && input.point_assignments !== undefined) {
+      if (!Array.isArray(input.point_assignments) || !input.point_assignments.length || input.point_assignments.length > 50) {
+        throw new Error('point_assignments 必须是非空数组。');
+      }
+      result.point_assignments = input.point_assignments.map(item => {
+        if (!hasOnlyKeys(item, ['target', 'detections', 'detection']) || !safeText(item.target)) {
+          throw new Error('point_assignments 每项必须包含 target 与 detections。');
+        }
+        const dets = [];
+        if (item.detections !== undefined) {
+          if (!safeTexts(item.detections)) throw new Error('point_assignments.detections 必须是字符串数组。');
+          dets.push(...item.detections.map(d => d.trim()));
+        }
+        if (item.detection !== undefined) {
+          if (!safeText(item.detection)) throw new Error('point_assignments.detection 必须是字符串。');
+          dets.push(item.detection.trim());
+        }
+        if (!dets.length) throw new Error('point_assignments 每项需要指定至少一项检测要求。');
+        return { target: item.target.trim(), detections: [...new Set(dets)] };
+      });
+    }
+    if (Object.hasOwn(input, 'disable_fire') && input.disable_fire !== undefined) {
+      if (typeof input.disable_fire !== 'boolean') {
+        throw new Error('disable_fire 必须是布尔值。');
+      }
+      result.disable_fire = input.disable_fire;
+    }
   }
   const choices = { timing: ['immediate', 'scheduled'], priority: priorities, target: ['bound', 'current', 'ambiguous'] };
   if (actionIntents.includes(input.intent)) {
@@ -257,9 +313,9 @@ export function validateOutput(input) {
       .map(key => [key, input.recurrence[key]]));
   }
   const fields = {
-    create: ['route', 'timing', 'startAt', 'count', 'priority', 'device', 'detection', 'recurrence', 'target_device', 'mode', 'skill'],
-    create_schedule: ['route', 'count', 'priority', 'device', 'detection', 'recurrence', 'target_device', 'mode', 'skill', 'timing', 'startAt'],
-    update_schedule: ['scheduleId', 'route', 'count', 'priority', 'device', 'detection', 'recurrence', 'target_device', 'mode', 'skill', 'timing', 'startAt'],
+    create: ['route', 'timing', 'startAt', 'count', 'priority', 'device', 'detection', 'detections', 'global_detections', 'point_assignments', 'disable_fire', 'recurrence', 'target_device', 'mode', 'skill'],
+    create_schedule: ['route', 'count', 'priority', 'device', 'detection', 'detections', 'global_detections', 'point_assignments', 'disable_fire', 'recurrence', 'target_device', 'mode', 'skill', 'timing', 'startAt'],
+    update_schedule: ['scheduleId', 'route', 'count', 'priority', 'device', 'detection', 'detections', 'global_detections', 'point_assignments', 'disable_fire', 'recurrence', 'target_device', 'mode', 'skill', 'timing', 'startAt'],
     list_schedules: ['scheduleDay'], get_schedule: ['scheduleId'], list_runs: ['scheduleId'],
     cancel: ['target', 'device', 'targetTaskId'], clarify: ['question', 'reason'], recall: ['query', 'sourceField'],
     images: ['limit', 'device', 'targetTaskId'], device_status: ['device'], device_battery: ['device'], device_alarms: ['device'], current_task: ['device'],
@@ -342,6 +398,7 @@ export function extractMentions(result) {
   const operations = result.route_edit ?? result.known_slots?.route_edit;
   if (operations) return { mentions: editMentions(operations), isEdit: true };
   if (route) return { mentions: [...route.selectors.flatMap(item => (item.points ?? []).map(explicitPointName)), ...(route.exclude ?? [])], isEdit: false };
+  if (result.point_assignments?.length) return { mentions: [], isEdit: true };
   if (result.intent === 'query') return { mentions: result.queries.filter(query => query.ref.kind === 'named').map(query => query.ref.value), isEdit: false };
   return { mentions: result.queries ?? [], isEdit: false };
 }

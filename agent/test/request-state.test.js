@@ -103,7 +103,7 @@ test('cancellation and timeout finish a durable turn even if the model ignores a
     const { api, requestStates, messages } = setup(async () => {
       started.resolve();
       await completion.promise;
-      return { input: { intent: 'create', mode: 'new', route: { selectors: [{ mode: 'default_route' }] } } };
+      return { input: { intent: 'create', mode: 'new', route: { selectors: [{ mode: 'default_route', route_id: 'default_1' }] }, detections: ['window'] } };
     }, { timeoutMs: 30, concurrency: 1 });
     const chat = await api.create('dog-001');
     const pending = api.send(chat.id, { text: 'slow', client_request_id: 'client-request-cancel' });
@@ -128,7 +128,16 @@ test('confirmation may finish during a pending model edit, which cannot resurrec
     return { input: { intent: 'create', mode: 'update', priority: 'high' } };
   });
   const chat = await api.create('dog-001');
-  const ready = await api.send(chat.id, { action: { type: 'default_route', draft_id: null, target_device: 'dog-001' } });
+  const step1 = await api.send(chat.id, { action: { type: 'default_route', route_id: 'default_1', draft_id: null, target_device: 'dog-001' } });
+  const ready = await api.send(chat.id, {
+    action: {
+      type: 'draft_slot',
+      draft_id: step1.session.taskDraft.draft_id,
+      target_device: 'dog-001',
+      slot: 'task_detections',
+      value: { point_detections: ['window'], global_detections: [], mode: 'explicit' }
+    }
+  });
   const pending = api.send(chat.id, { text: 'edit' });
   await started.promise;
   const card = ready.reply.card;

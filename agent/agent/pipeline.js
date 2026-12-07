@@ -1,4 +1,18 @@
-import { draftPrompt, errorPrompt, changePrompt, changeSlots, slotFields, mergeTaskDraft, invalidateDraftCard } from './draft/task-draft.js';
+import {
+  draftPrompt,
+  errorPrompt,
+  changePrompt,
+  changeSlots,
+  slotFields,
+  mergeTaskDraft,
+  invalidateDraftCard,
+  applyFollowUpDefaults,
+  recordClarifyPrompt,
+  resetClarifyPrompt,
+  followUpHint,
+  clearDefaultNotice,
+  MAX_CLARIFY_PROMPTS
+} from './draft/task-draft.js';
 import { stopPhrases } from './inspection-skill.js';
 import { handle, withSelectedPoint, prepareInspection, planRouteEdit, routeEditError } from './draft/workflow.js';
 import { resolveDeviceScope } from './device-scope.js';
@@ -225,7 +239,12 @@ export function createAgent(defaultCatalog, interpret, schedules, {
       forced_intent: input?.forced_intent, forced_mode: input?.forced_mode, draftPointLabels, semanticContext,
       chatSummary, taskMemories, recalledMemory: recalledChunks,
       queryFocus: catalog.devices.find(device => device.id === queryFocus)?.name,
-      trace, regions: [...new Set(catalog.points.map(point => point.area))],
+      trace,
+      regions: [...new Set(catalog.points.flatMap(point => (
+        Array.isArray(point.regions) && point.regions.length
+          ? point.regions
+          : [point.region ?? point.area]
+      )).filter(Boolean))],
       async checkRoute(parsed) {
         const candidate = parsed.known_slots ?? parsed;
         let deviceId = session.draftDeviceId ?? session.deviceId;
@@ -453,6 +472,65 @@ export function createAgent(defaultCatalog, interpret, schedules, {
         trace?.('chat_self_description', { warning: '模型信息应从查询注册表读取' });
       }
       if (session.taskDraft?.pending_change || session.taskDraft?.status === 'collecting') {
+        if (session.taskDraft.pending_change) {
+          return attachThinking({ ...draftPrompt(session, catalog), readonly: true });
+        }
+        const siteTimeZone = schedules?.siteTimeZone ?? 'Asia/Shanghai';
+        if (session.taskDraft.kind === 'schedule' && session.taskDraft.missing?.includes('recurrence')) {
+          const missingFields = session.scheduleMissingFields ?? [];
+          const { applied } = applyFollowUpDefaults(session, catalog, { siteTimeZone, missingRecurrenceFields: missingFields });
+          if (applied.length && session.scheduleDraft) {
+            session.scheduleDraft = { ...session.scheduleDraft, params: { ...session.draft } };
+            const proposed = await proposeSchedule(session, session.scheduleDraft, schedules);
+            if (proposed.proposal) {
+              session.taskDraft.status = 'awaiting_confirmation';
+              session.taskDraft.missing = [];
+              session.scheduleMissingFields = [];
+              return attachThinking(proposed);
+            }
+            const nextMissing = proposed.missingFields ?? missingFields;
+            session.scheduleMissingFields = nextMissing;
+            const keys = nextMissing.map(f => `recurrence.${f}`);
+            recordClarifyPrompt(session.taskDraft, keys);
+            const hint = followUpHint(session.taskDraft, keys);
+            session.scheduleQuestion = `${proposed.text}${hint}`;
+            return attachThinking({ text: session.scheduleQuestion, clarification: session.scheduleQuestion, readonly: true });
+          }
+          if (missingFields.length) {
+            const keys = missingFields.map(f => `recurrence.${f}`);
+            recordClarifyPrompt(session.taskDraft, keys);
+            const hint = followUpHint(session.taskDraft, keys);
+            const baseQ = session.scheduleBaseQuestion ?? session.scheduleQuestion ?? '请说明重复执行时间和规则有效期。';
+            const text = `${baseQ}${hint}`;
+            session.scheduleQuestion = text;
+            return attachThinking({ text, clarification: text, readonly: true });
+          }
+        } else if (session.taskDraft.missing?.length) {
+          const { applied } = applyFollowUpDefaults(session, catalog, { siteTimeZone });
+          if (applied.length && !session.taskDraft.missing.length) {
+            if (session.taskDraft.kind === 'schedule' && session.scheduleDraft) {
+              session.scheduleDraft = { ...session.scheduleDraft, params: { ...session.draft } };
+              const proposed = await proposeSchedule(session, session.scheduleDraft, schedules);
+              if (proposed.proposal) {
+                session.taskDraft.status = 'awaiting_confirmation';
+                session.taskDraft.missing = [];
+                return attachThinking(proposed);
+              }
+              const nextMissing = proposed.missingFields ?? [];
+              session.scheduleMissingFields = nextMissing;
+              const keys = nextMissing.map(f => `recurrence.${f}`);
+              recordClarifyPrompt(session.taskDraft, keys);
+              const hint = followUpHint(session.taskDraft, keys);
+              session.scheduleBaseQuestion = proposed.text;
+              session.scheduleQuestion = `${proposed.text}${hint}`;
+              session.taskDraft.status = 'collecting';
+              session.taskDraft.missing = ['recurrence'];
+              return attachThinking({ text: session.scheduleQuestion, clarification: session.scheduleQuestion });
+            }
+            const reviewed = await handle(session, { intent: 'review' }, tools, catalog, messageId, uiScopeArea);
+            return attachThinking(reviewed);
+          }
+        }
         return attachThinking({ ...draftPrompt(session, catalog), readonly: true });
       }
       if (!reply && streamingChat?.isConfigured?.() && typeof onAnswerDelta === 'function') {
@@ -501,7 +579,16 @@ export function createAgent(defaultCatalog, interpret, schedules, {
     }
     if (['create_schedule', 'update_schedule'].includes(intent.intent)) {
       if (!schedules?.enabled) return { text: '当前设备连接尚未启用定时下发。' };
-      if ((session.taskDraft || session.scheduleDraft) && !intent.mode) return neutral('draft_mode_missing', 'mode');
+      if ((session.taskDraft || session.scheduleDraft) && !intent.mode) {
+        const activeScheduleCollecting = intent.intent === 'create_schedule'
+          && (session.taskDraft?.kind === 'schedule' || Boolean(session.scheduleDraft))
+          && (session.taskDraft?.status === 'collecting' || Boolean(session.taskDraft?.pending_change));
+        if (activeScheduleCollecting) {
+          intent = { ...intent, mode: 'update' };
+        } else {
+          return neutral('draft_mode_missing', 'mode');
+        }
+      }
       const { intent: _, recurrence, device, target_device, mode, skill, scheduleId, route_edit, routeSelections,
         routeEditDecisions, routeEditBaseVersion, ...params } = intent;
       let draft = session.scheduleDraft?.scheduleId === scheduleId ? session.scheduleDraft ?? {} : {};
@@ -556,8 +643,11 @@ export function createAgent(defaultCatalog, interpret, schedules, {
           validateRoute: (candidate, id) => prepareInspection(candidate, catalog, id, tools.resolve_location) });
       if (merged.reply) return complete(merged.reply);
       if (routeUpdate && merged.errors.length) return { text: merged.errors[0].text, errorCode: merged.errors[0].code, readonly: true };
+      const siteTimeZone = schedules?.siteTimeZone ?? 'Asia/Shanghai';
       const recurrenceChanged = recurrence && JSON.stringify({ ...draft.recurrence, ...recurrence }) !== JSON.stringify(draft.recurrence);
-      if (!merged.changed && !recurrenceChanged) {
+      const stillCollectingSchedule = session.taskDraft?.kind === 'schedule'
+        && (session.taskDraft.missing?.length > 0 || (session.scheduleMissingFields?.length ?? 0) > 0);
+      if (!merged.changed && !recurrenceChanged && !stillCollectingSchedule) {
         if (session.taskDraft.pending_change) return complete(changePrompt(session, catalog));
         if (intent.cancel_change) return complete({ text: '已取消本次修改。原任务草稿已保留。' });
         if (!Object.keys(params).length) return neutral('empty_update');
@@ -570,10 +660,41 @@ export function createAgent(defaultCatalog, interpret, schedules, {
         session.taskDraft.version++;
         session.draftVersion = session.taskDraft.version;
       }
-      const nextRecurrence = { ...(mode === 'new' ? {} : draft.recurrence), ...recurrence };
+      if (recurrence?.startsOn) {
+        resetClarifyPrompt(session.taskDraft, 'recurrence.startsOn');
+        clearDefaultNotice(session, 'recurrence.startsOn');
+      }
+      if (Object.hasOwn(recurrence ?? {}, 'endsOn') && recurrence.endsOn !== undefined) {
+        resetClarifyPrompt(session.taskDraft, 'recurrence.endsOn');
+        clearDefaultNotice(session, 'recurrence.endsOn');
+      }
+      const nextRecurrence = {
+        ...(mode === 'new' ? {} : draft.recurrence),
+        ...recurrence
+      };
+      if (!nextRecurrence.timeZone) nextRecurrence.timeZone = siteTimeZone;
       session.scheduleDraft = { deviceId: session.draftDeviceId, scheduleId, baseVersion: draft.baseVersion,
         params: { ...session.draft }, recurrence: nextRecurrence, uiScopeArea };
-      if (merged.errors.length || session.taskDraft.missing.length) {
+
+      let scheduleErrors = merged.errors;
+      if (scheduleErrors.length && (
+        (scheduleErrors[0]?.code === 'DEFAULT_ROUTE_AMBIGUOUS' && (session.taskDraft.clarify_counts?.default_route ?? 0) >= MAX_CLARIFY_PROMPTS)
+        || (scheduleErrors[0]?.code === 'POINT_REGION_AMBIGUOUS' && (session.taskDraft.clarify_counts?.point_region ?? 0) >= MAX_CLARIFY_PROMPTS)
+      )) {
+        const resolvedCode = scheduleErrors[0].code;
+        const { applied } = applyFollowUpDefaults(session, catalog, { siteTimeZone });
+        if (applied.length) {
+          scheduleErrors = scheduleErrors.filter(err => err.code !== resolvedCode);
+          session.scheduleDraft = { ...session.scheduleDraft, params: { ...session.draft } };
+        }
+      }
+      if (!scheduleErrors.length && session.taskDraft.missing.length) {
+        const { applied } = applyFollowUpDefaults(session, catalog, { siteTimeZone });
+        if (applied.length) {
+          session.scheduleDraft = { ...session.scheduleDraft, params: { ...session.draft } };
+        }
+      }
+      if (scheduleErrors.length || session.taskDraft.missing.length) {
         const choice = merged.routeFailure?.routeError?.choice;
         if (choice?.candidates?.length) {
           session.locationChoice = { ...choice, kind: 'schedule', id: crypto.randomUUID(),
@@ -582,31 +703,66 @@ export function createAgent(defaultCatalog, interpret, schedules, {
         }
         const { candidateSchedule, ...visibleChoice } = session.locationChoice ?? {};
         const locationChoice = candidateSchedule ? visibleChoice : undefined;
-        const prompt = merged.errors.length
-          ? errorPrompt(session, merged.errors, catalog, { prefix: merged.prefix, locationChoice, scopeOptions: merged.errors[0]?.scopeOptions })
+        const prompt = scheduleErrors.length
+          ? errorPrompt(session, scheduleErrors, catalog, { prefix: merged.prefix, locationChoice, scopeOptions: scheduleErrors[0]?.scopeOptions })
           : (() => {
             const p = draftPrompt(session, catalog);
             return { ...p, text: merged.prefix ? `${merged.prefix}\n${p.text}` : p.text };
           })();
         return attachThinking({ ...prompt, ...(locationChoice && { locationChoice }) });
       }
-      const proposed = await proposeSchedule(session, session.scheduleDraft, schedules);
+      let proposed = await proposeSchedule(session, session.scheduleDraft, schedules);
+      if (!proposed.proposal && proposed.missingFields?.length) {
+        const { applied } = applyFollowUpDefaults(session, catalog, {
+          siteTimeZone,
+          missingRecurrenceFields: proposed.missingFields
+        });
+        if (applied.length) {
+          session.scheduleDraft = { ...session.scheduleDraft, params: { ...session.draft } };
+          proposed = await proposeSchedule(session, session.scheduleDraft, schedules);
+        }
+      }
       if (routeUpdate) {
         if (!proposed.proposal) return { ...proposed, readonly: true };
         Object.assign(originalSession, session);
       }
       if (proposed.proposal) {
         session.taskDraft.status = 'awaiting_confirmation';
-        session.taskDraft.slots.recurrence = { state: 'filled', value: nextRecurrence, source: 'explicit', filled_at: new Date().toISOString(), turn_id: messageId };
+        session.taskDraft.missing = [];
+        session.taskDraft.slots.recurrence = { state: 'filled', value: session.scheduleDraft.recurrence, source: 'explicit', filled_at: new Date().toISOString(), turn_id: messageId };
+        session.scheduleMissingFields = [];
+        resetClarifyPrompt(session.taskDraft, ['recurrence.startsOn', 'recurrence.endsOn']);
       } else {
         session.taskDraft.status = 'collecting';
         session.taskDraft.missing = ['recurrence'];
+        const missingFields = proposed.missingFields ?? [];
+        session.scheduleMissingFields = missingFields;
+        session.scheduleBaseQuestion = proposed.text;
+        const keys = missingFields.map(f => `recurrence.${f}`);
+        if (keys.length) {
+          recordClarifyPrompt(session.taskDraft, keys);
+          const hint = followUpHint(session.taskDraft, keys);
+          if (hint) proposed = { ...proposed, text: `${proposed.text}${hint}` };
+        }
         session.scheduleQuestion = proposed.text;
       }
       const routeSummary = routeUpdate && proposed.proposal.details.locations?.map(point => point.name);
       const summary = routeSummary?.length ? `已更新路线（共 ${routeSummary.length} 个点位）：${routeSummary.join(' → ')}。` : '';
       const change = session.taskDraft.pending_change ? changePrompt(session, catalog) : null;
       return attachThinking(complete({ ...proposed, ...(change && { slotOptions: change.slotOptions }), text: merged.prefix + summary + proposed.text + (change ? ' ' + change.text : '') }));
+    }
+    if (intent.intent === 'create' && !intent.mode && session.taskDraft && session.taskDraft.kind !== 'schedule'
+      && (session.taskDraft.status === 'collecting' || session.taskDraft.pending_change)
+      && (session.clarification || session.taskDraft.pending_change)) {
+      const targetSlotNames = session.taskDraft.pending_change
+        ? [session.taskDraft.pending_change.slot]
+        : (session.taskDraft.missing ?? []);
+      const suppliesMissing = targetSlotNames.some(slot => (slotFields[slot] ?? [slot]).some(field => Object.hasOwn(intent, field)));
+      const currentDevName = session.taskDraft.slots.target_device?.value?.name;
+      const conflictsDevice = Boolean(intent.target_device?.name && currentDevName && intent.target_device.name !== currentDevName);
+      if (suppliesMissing && !conflictsDevice) {
+        intent = { ...intent, mode: 'update' };
+      }
     }
     const result = complete(await handle(session, intent, tools, catalog, messageId, uiScopeArea));
     return attachThinking(model ? { ...result, model } : result);
@@ -636,7 +792,13 @@ async function proposeSchedule(session, draft, schedules, previous = null) {
       session.taskDraft.status = 'awaiting_confirmation';
       session.draft = { ...session.draft, ...schedule.config.params };
     }
-    return { text: '请核对并确认定时规则。', proposal: { kind: 'schedule', deviceId: draft.deviceId, schedule,
+    const importantNotices = (schedule.details?.notices ?? [])
+      .filter(item => ['POINT_CAPABILITY_SCOPED', 'GLOBAL_DETECTION_SCOPE', 'FIRE_ALWAYS_ON', 'DEFAULT_APPLIED'].includes(item.code))
+      .map(item => item.text);
+    const replyText = importantNotices.length
+      ? `${importantNotices.join(' ')} 请核对并确认定时规则。`
+      : '请核对并确认定时规则。';
+    return { text: replyText, proposal: { kind: 'schedule', deviceId: draft.deviceId, schedule,
       details: schedule.details, scheduleDraftVersion: version, ...(previous && { groupId: previous.groupId ?? previous.id }) } };
   } catch (error) {
     if (![400, 409].includes(error.status)) throw error;
@@ -651,6 +813,6 @@ async function proposeSchedule(session, draft, schedules, previous = null) {
       session.scheduleDraftVersion = (session.scheduleDraftVersion ?? 0) + 1;
     }
     return { text: error.message + (error.routeError ? ' 本次修改未生效。' : ''), errorCode: error.routeError?.code,
-      scopeOptions: error.routeError?.scopeOptions };
+      scopeOptions: error.routeError?.scopeOptions, ...(Array.isArray(error.missingFields) && { missingFields: error.missingFields }) };
   }
 }

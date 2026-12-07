@@ -2,10 +2,19 @@ import { terminalTask } from '../agent/task-state.js';
 import { FallbackChoices, ProposalCard, SlotChoices, TaskChoices, TaskStateCard } from './proposal-card.jsx';
 import { ThinkingPanel } from './thinking-panel.jsx';
 
-export function Message({ message, pendingId, locationChoiceId, pendingRouteEditId, taskDraft, conversationDeviceId, interpretationId, debug, fallback, disabled, confirmationDisabled, archived, taskById, taskByDeviceId, onChoice, onAction, onScope }) {
+export function Message({ message, pendingId, locationChoiceId, pendingRouteEditId, taskDraft, conversationDeviceId, interpretationId, debug, fallback, disabled, confirmationDisabled, archived, taskById, taskByDeviceId, onChoice, onAction, onScope, ttsEnabled = false, speakingMessageId = null, onReplay, onStopSpeaking }) {
   const user = message.role === 'user';
   const task = taskById.get(message.dispatch?.id) ?? taskByDeviceId.get(`${message.dispatch?.deviceId}/${message.dispatch?.taskId}`);
   const target = taskById.get(message.card?.localTaskId);
+  const canReplay = !user && !message.streaming && Boolean(message.text?.trim()) && Boolean(ttsEnabled);
+  const isSpeaking = Boolean(
+    canReplay
+    && speakingMessageId != null
+    && (
+      (message.id != null && speakingMessageId === message.id)
+      || (message.clientKey != null && speakingMessageId === message.clientKey)
+    )
+  );
   return <article className={'message ' + (user ? 'user-message' : 'assistant-message')} data-message-role={message.role}>
     {!user && <span className="reply-mark" aria-hidden="true">✳</span>}
     <div className="message-content">
@@ -51,6 +60,18 @@ export function Message({ message, pendingId, locationChoiceId, pendingRouteEdit
       {task && <TaskStateCard task={task} disabled={disabled || archived} onAction={onAction} />}
       {message.images?.filter(image => /^https?:\/\/|^data:image\/svg\+xml,/.test(image.url)).map((image, index) =>
         <img key={index} src={image.url} alt={image.label ?? '巡检图片'} loading="lazy" />)}
+      {canReplay && <div className="message-voice-actions">
+        <button
+          type="button"
+          className={'quiet voice-replay' + (isSpeaking ? ' voice-replay--active' : '')}
+          aria-label={isSpeaking ? '停止播报' : '重播'}
+          onClick={() => isSpeaking
+            ? onStopSpeaking?.()
+            : onReplay?.({ ...message, card: message.card?.id === pendingId ? message.card : undefined })}
+        >
+          {isSpeaking ? '停止' : '重播'}
+        </button>
+      </div>}
     </div>
   </article>;
 }

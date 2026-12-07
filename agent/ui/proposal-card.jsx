@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ScheduleSummary } from './schedule-panel.jsx';
-import { RouteStops } from './route-stops.jsx';
+import { RouteStops, formatGlobalDetections } from './route-stops.jsx';
 import { taskLabels, terminalTask } from '../agent/task-state.js';
 import { priorityLabel } from '../agent/inspection-skill.js';
 
@@ -52,6 +52,7 @@ export function ProposalCard({ card, current, disabled, targetEnded, onChoice, o
         <dt>设备</dt><dd>{details.device}</dd>
         {card.kind === 'cancel' ? <><dt>任务编号</dt><dd>{card.taskId}</dd>
           {details.points?.length > 0 && <><dt>目的地</dt><dd>{details.points.map(point => point.name).join(' → ')}</dd></>}</> : <>
+          <dt>全局任务</dt><dd>{formatGlobalDetections(details)}</dd>
           <dt>执行时间</dt><dd>{details.time}</dd>
           <dt>预计时长</dt><dd>{details.duration ?? '设备未提供'}</dd>
           <dt>参数</dt><dd>{details.count} 次 · {details.prioritySnapshot

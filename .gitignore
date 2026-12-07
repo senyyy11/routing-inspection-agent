@@ -1,5 +1,6 @@
 /.vscode/
 .env*
+!.env.example
 node_modules/
 .local-run/
 .npm-cache/

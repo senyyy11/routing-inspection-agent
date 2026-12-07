@@ -36,7 +36,13 @@ export function taskTools(session, request, store, deviceId = session.deviceId) 
       session.phase = 'dispatch_unknown';
       let result;
       try {
-        result = await request('create', { ...command, taskId: generateAgentTaskId(), is_daily: false, source_id: AGENT_SOURCE_ID });
+        result = await request('create', {
+          ...command,
+          global_detections: Array.isArray(command.global_detections) ? command.global_detections : [],
+          taskId: generateAgentTaskId(),
+          is_daily: false,
+          source_id: AGENT_SOURCE_ID
+        });
       } catch (error) {
         if (isDeviceError(error) && error.notSent) {
           await store.finishDispatch(session.id, id, { status: 'not_sent', reason: error.message });

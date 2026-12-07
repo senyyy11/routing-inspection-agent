@@ -13,7 +13,10 @@ const checkpoints = {
 };
 
 const draft = {
-  intent: 'create', route: 'default', timing: 'immediate'
+  intent: 'create',
+  route: { selectors: [{ mode: 'default_route', route_id: 'default_1', route_name: '默认路线1' }] },
+  detections: ['window'],
+  timing: 'immediate'
 };
 
 test('an ambiguous cancellation requires choosing among unfinished tasks', async () => {
@@ -75,8 +78,9 @@ test('scheduled tasks are sent after rechecking the preview and never offer canc
   assert.equal(calls.at(-1)[1].startAt, '2098-12-31T16:00:00.000Z');
   assert.equal(submitted.dispatch.taskId, 'task-1');
   assert.deepEqual(session.draft, {});
-  assert.equal(calls.at(-1)[1].points.length, catalog.defaultRoute.length);
-  assert.deepEqual(calls.at(-1)[1].points.slice(0, 2).map(p => p.detection), ['window', 'leaves']);
+  assert.equal(calls.at(-1)[1].points.length, catalog.defaultRoutes[0].points.length);
+  assert.deepEqual(calls.at(-1)[1].points.slice(0, 2).map(p => p.detections), [['window'], ['window']]);
+  assert.deepEqual(calls.at(-1)[1].global_detections, []);
 });
 
 test('busy dog requires confirmation and rechecks before interrupting', async () => {
@@ -118,7 +122,7 @@ test('a hold preserves a pending submission without device interaction', async (
 
 test('unsupported point action is rejected before device interaction', async () => {
   const { run, calls } = setup();
-  const reply = await run({ intent: 'create', timing: 'immediate', points: [{ point: '咖啡店', detection: 'crowd' }] });
+  const reply = await run({ intent: 'create', timing: 'immediate', points: [{ point: '咖啡厅', detection: 'window' }] });
   assert.match(reply.text, /暂不支持/);
   assert.equal(calls.length, 0);
 });
@@ -127,7 +131,7 @@ test('changing point configuration invalidates the prepared command', async () =
   const configuration = structuredClone(catalog);
   const { run, choose, calls } = setup(undefined, configuration);
   await run(draft);
-  configuration.points[0].lat++;
+  configuration.points[0].name = '105号楼南侧西（已更新）';
   assert.match((await choose('submit')).text, /点位发生变化/);
   assert.deepEqual(calls.map(([action]) => action), ['device_status', 'device_status']);
 });

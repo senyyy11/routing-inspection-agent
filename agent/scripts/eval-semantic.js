@@ -13,23 +13,28 @@ const defaultFixture = new URL('../test/fixtures/p2-semantic-cases.json', import
 
 // Deterministic domain-concept mock embedder for offline vector-hybrid evaluation.
 const CONCEPT_PATTERNS = [
-  /咖啡|拿铁|喝咖啡|转角咖啡|一号点|p1/u,
-  /东门|东边出入口|东侧出入口|东边大门|二号点|p2/u,
-  /广场|大广场|空地|p3/u,
-  /仓库|库房|仓储|放货|p4/u,
-  /连廊|走廊|通道|p5/u,
-  /南门|南边出入口|南侧大门|p6/u,
-  /停车|放车|车位|车库|p7/u,
-  /北楼|楼宇|办公楼|p8/u,
-  /东区/u,
-  /西区/u,
-  /南区/u,
-  /北区/u,
+  /105号楼南侧西|105南侧西|105西南|1-1/u,
+  /105号楼南侧中|105南侧中|105正南|2-1/u,
+  /105号楼南侧东|105南侧东|105东南|3-1/u,
+  /105号楼北侧东|105北侧东|105东北|4-1/u,
+  /105号楼北侧中|105北侧中|105正北|5-1/u,
+  /105号楼北侧西|105北侧西|105西北|6-1/u,
+  /106号楼北侧西|106北侧西|106西北|1-2/u,
+  /106号楼北侧中|106北侧中|106正北|2-2/u,
+  /106号楼北侧东|106北侧东|106东北|3-2/u,
+  /咖啡|拿铁|喝咖啡|咖啡厅|咖啡店|咖啡馆|1-3/u,
+  /过道|篮球场过道|喷泉过道|通道|2-3/u,
+  /国旗杆|旗杆|3-3/u,
+  /东门|东边出入口|东侧出入口|东边大门|4-3/u,
+  /北门|北边出入口|北侧出入口|北边大门|5-3/u,
+  /105号楼|105楼/u,
+  /106号楼|106楼/u,
+  /篮球场/u,
+  /喷泉/u,
   /窗|开关窗|window/u,
   /叶|落叶|树叶|leaves/u,
-  /人|人群|聚在一起|扎堆|聚集|crowd/u,
   /火|明火|起火|火苗|火情|fire/u,
-  /烟|冒烟|烧焦|烟雾|smoke/u,
+  /违停|车辆违停|乱停车|违规停车|illegal_parking/u,
   /去|派|巡检|巡逻|巡查|巡一下|转一圈|看一眼|检查|下发|执行/u,
   /状态|闲着|忙|电量|剩多少电|进度|在干嘛|跑什么|告警|报警|有哪些|定时规则|查询|查一下|看看|瞅瞅/u,
   /电量|多少电|剩多少电|电池|battery/u,
@@ -41,7 +46,7 @@ const CONCEPT_PATTERNS = [
   /只看|只查|先查|告诉我/u
 ];
 
-export function createMockVectorFetch(dims = 40) {
+export function createMockVectorFetch(dims = 48) {
   function encode(text) {
     const vec = new Float32Array(dims);
     const str = String(text ?? '');
@@ -50,9 +55,9 @@ export function createMockVectorFetch(dims = 40) {
     CONCEPT_PATTERNS.forEach((pattern, idx) => {
       if (pattern.test(str)) {
         let weight = 2.5;
-        // Suppress action/cancel concept weights when explicitly negated in a query sentence.
-        if (hasNegation && hasOnlyQuery && (idx === 17 || idx === 21 || idx === 22)) weight = 0.0;
-        if (hasNegation && hasOnlyQuery && idx === 18) weight = 4.0;
+        // Suppress action/cancel/schedule concept weights when explicitly negated in a query sentence.
+        if (hasNegation && hasOnlyQuery && (idx === 22 || idx === 26 || idx === 27)) weight = 0.0;
+        if (hasNegation && hasOnlyQuery && idx === 23) weight = 4.0;
         vec[idx] += weight;
       }
     });

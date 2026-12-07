@@ -1,4 +1,5 @@
-import { availablePoints, resolveLocation } from '../semantic/location-resolver.js';
+import { availablePoints, capabilitiesOf, regionsOf, resolveLocation } from '../semantic/location-resolver.js';
+import { catalogDetectionDefs } from '../route/route-selector.js';
 import { triValue } from '../query/device-snapshot.js';
 
 function unwrapTri(field) {
@@ -215,6 +216,7 @@ export function registerBuiltinTools(registry, deps = {}) {
           name: c.name,
           number: c.number,
           region: c.region,
+          regions: c.regions,
           type: c.type,
           score: c.score,
           match_by: c.match_by
@@ -246,40 +248,63 @@ export function registerBuiltinTools(registry, deps = {}) {
     },
     async handler(input, ctx) {
       const catalog = getCatalog(ctx);
+      const defs = catalogDetectionDefs(catalog);
       const detectionLabels = catalog.detections ?? {};
       const target = resolveDevice(catalog, input.device, ctx?.session?.deviceId);
       let pts = availablePoints(catalog.points ?? [], { deviceId: target?.id, region: input.region });
       if (input.detection) {
         const wanted = String(input.detection).trim();
-        pts = pts.filter(p => p.detection === wanted || detectionLabels[p.detection] === wanted);
+        const matchedDef = Object.values(defs).find(d => d.code === wanted || d.name === wanted || `${d.name}检测` === wanted);
+        if (matchedDef?.enabled === false) {
+          return {
+            deviceId: target?.id ?? null,
+            deviceName: target?.name ?? null,
+            count: 0,
+            regions: [],
+            detections: [],
+            points: [],
+            capabilityNote: `${matchedDef.name}检测当前机器狗暂不支持，待设备侧开放后即可使用。`
+          };
+        }
+        if (matchedDef && (matchedDef.scope === 'global' || matchedDef.scope === 'always_on')) {
+          // Global / always-on capabilities apply across all available points.
+        } else {
+          const code = matchedDef?.code ?? wanted;
+          pts = pts.filter(p => capabilitiesOf(p).includes(code) || p.detection === wanted || detectionLabels[p.detection] === wanted);
+        }
       }
-      const regions = [...new Set(pts.map(p => p.region ?? p.area).filter(Boolean))];
-      const detectionMap = new Map();
-      for (const p of pts) {
-        if (!p.detection || detectionMap.has(p.detection)) continue;
-        detectionMap.set(p.detection, {
-          code: p.detection,
-          label: detectionLabels[p.detection] ?? p.detection
-        });
-      }
+      const regions = [...new Set(pts.flatMap(regionsOf))];
+      const enabledDefs = Object.values(defs).filter(d => d.enabled !== false);
+      const detections = enabledDefs.map(d => ({
+        code: d.code,
+        label: d.name ?? detectionLabels[d.code] ?? d.code,
+        scope: d.scope,
+        defaultOn: Boolean(d.defaultOn)
+      }));
       return {
         deviceId: target?.id ?? null,
         deviceName: target?.name ?? null,
         count: pts.length,
         regions,
-        detections: [...detectionMap.values()],
-        points: pts.map(p => ({
-          name: p.name,
-          number: p.number ?? null,
-          region: p.region ?? p.area ?? null,
-          detection: p.detection ? (detectionLabels[p.detection] ?? p.detection) : null,
-          detectionCode: p.detection ?? null,
-          hasCoords: Boolean(
-            (Number.isFinite(p.coords?.lat) && Number.isFinite(p.coords?.lng))
-            || (Number.isFinite(p.lat) && Number.isFinite(p.lng))
-          )
-        })),
-        capabilityNote: '以上检测能力提取自当前已配置的点位数据；平台暂无完整的设备硬件/功能能力清单，未列出的能力及清单完整性尚未确认，请以设备侧实际能力为准。'
+        detections,
+        points: pts.map(p => {
+          const caps = capabilitiesOf(p);
+          const ptRegions = regionsOf(p);
+          return {
+            name: p.name,
+            number: p.number ?? null,
+            region: ptRegions.join('、') || p.region || p.area || null,
+            regions: ptRegions,
+            capabilities: caps,
+            detection: caps.length ? caps.map(c => defs[c]?.name ?? detectionLabels[c] ?? c).join('、') : '仅支持全局检测',
+            detectionCode: caps[0] ?? null,
+            hasCoords: Boolean(
+              (Number.isFinite(p.coords?.lat) && Number.isFinite(p.coords?.lng))
+              || (Number.isFinite(p.lat) && Number.isFinite(p.lng))
+            )
+          };
+        }),
+        capabilityNote: '点位级检测支持开关窗（仅部分楼宇点位）；全局可选检测支持落叶检测（全程沿途）；火情检测为机器狗默认全程开启项。'
       };
     }
   });
@@ -414,6 +439,8 @@ export function registerBuiltinTools(registry, deps = {}) {
         mode: { type: 'string', enum: ['new', 'update'] },
         device: { type: 'string', maxLength: 100 },
         points: { type: 'array' },
+        detections: { type: 'array' },
+        global_detections: { type: 'array' },
         timing: { type: 'string', enum: ['immediate', 'scheduled'] },
         startAt: { type: 'string', maxLength: 100 },
         count: { type: 'integer', minimum: 1, maximum: 20 },
@@ -430,6 +457,8 @@ export function registerBuiltinTools(registry, deps = {}) {
         mode: input.mode ?? 'new',
         deviceName: target?.name ?? null,
         points: Array.isArray(input.points) ? input.points : [],
+        detections: Array.isArray(input.detections) ? input.detections : undefined,
+        global_detections: Array.isArray(input.global_detections) ? input.global_detections : undefined,
         timing: input.timing ?? 'immediate',
         startAt: input.startAt ?? null,
         count: input.count ?? 1,

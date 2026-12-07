@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import mqtt from 'mqtt';
+import { detectionCatalog } from './backend/catalog.js';
 import { requestTopic, replyTopic, runEventTopic, taskEventTopic } from './backend/protocol/demo-adapter.js';
+
+const detectionName = code => detectionCatalog[code]?.name ?? code;
 
 // DEVICE_STUB: simulated device scheduling, outcomes, alarms and images. No real patrol occurs.
 export async function startDog(url, id, initialState = 'idle', { profile = 'snake', scenario = 'normal' } = {}) {
@@ -14,7 +17,31 @@ export async function startDog(url, id, initialState = 'idle', { profile = 'snak
     running = { taskId: 'existing-task', taskName: '模拟预置任务', priority: 'high', status: 'running', finishAt: Infinity };
     tasks.set(running.taskId, running);
   }
-  const completedResults = task => (task.points ?? []).map((_, index) => `第 ${index + 1} 站模拟检测完成`);
+  const completedResults = task => {
+    const stationResults = (task.points ?? []).map((point, index) => {
+      const pointDetections = Array.isArray(point?.detections)
+        ? point.detections.filter(Boolean)
+        : (point?.detection ? [point.detection] : []);
+      const label = point?.pointId ? `第 ${index + 1} 站 ${point.pointId}` : `第 ${index + 1} 站`;
+      return pointDetections.length
+        ? `${label}模拟检测完成（${pointDetections.map(detectionName).join('、')}）`
+        : `${label}模拟检测完成`;
+    });
+    const globalDetections = Array.isArray(task.global_detections)
+      ? [...new Set(task.global_detections.filter(Boolean))]
+      : [];
+    const alwaysOn = Object.values(detectionCatalog)
+      .filter(item => item.enabled && item.scope === 'always_on')
+      .map(item => item.name);
+    const globalParts = [
+      ...globalDetections.map(code => `${detectionName(code)}（全程）`),
+      ...alwaysOn.map(name => `${name}（默认全程开启）`)
+    ];
+    if (globalParts.length) {
+      stationResults.push(`全程检测摘要：${globalParts.join('、')}`);
+    }
+    return stationResults;
+  };
   const scheduled = task => task.run_id && task.run_kind !== 'one_off';
   function report(task, reason) {
     client.publish(scheduled(task) ? runEventTopic(id) : taskEventTopic(id), JSON.stringify({

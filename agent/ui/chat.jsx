@@ -11,8 +11,54 @@ import { timelineWithCurrentCards } from './proposal-card.jsx';
 import { Message } from './message.jsx';
 import { DeleteChatDialog } from './delete-chat-dialog.jsx';
 import { applyAssistantStreamEvent, finalizeAssistantReply } from './thinking-panel.jsx';
+import { createVoiceRecorder } from './voice-recorder.js';
+import { createVoicePlayer } from './voice-player.js';
 
-const icons = {
+export const DEFAULT_VOICE_CONFIG = {
+  enabled: false,
+  asrEnabled: false,
+  ttsEnabled: false,
+  maxDurationSec: 60,
+  maxTextChars: 400
+};
+
+export function readAutoTtsPreference() {
+  try {
+    if (typeof localStorage === 'undefined') return true;
+    const value = localStorage.getItem('inspection-voice-tts');
+    if (value === '0' || value === 'false') return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+export function writeAutoTtsPreference(enabled) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('inspection-voice-tts', enabled ? '1' : '0');
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function formatRecordingDuration(elapsedSec) {
+  const sec = Math.max(0, Math.floor(Number.isFinite(elapsedSec) ? elapsedSec : 0));
+  const mins = String(Math.floor(sec / 60)).padStart(2, '0');
+  const rem = String(sec % 60).padStart(2, '0');
+  return `${mins}:${rem}`;
+}
+
+export function appendRecognizedDraft(existingDraft, recognizedText) {
+  const next = typeof recognizedText === 'string' ? recognizedText.trim() : '';
+  if (!next) return typeof existingDraft === 'string' ? existingDraft : '';
+  const current = typeof existingDraft === 'string' ? existingDraft : '';
+  if (!current.trim()) return next;
+  return /\s$/.test(current) ? `${current}${next}` : `${current} ${next}`;
+}
+
+export const icons = {
   plus: 'M12 5v14M5 12h14',
   arrow: 'M12 19V5m-6 6 6-6 6 6',
   menu: 'M4 6h16M4 12h16M4 18h16',
@@ -22,10 +68,74 @@ const icons = {
   image: 'M3 5h18v14H3V5Zm0 11 5-5 4 4 2-2 7 6m-6-10h.01',
   chat: 'M20 11.5a7.5 7.5 0 0 1-7.5 7.5h-8L6 15.5a7.5 7.5 0 1 1 14-4Z',
   trash: 'M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5',
-  panel: 'M4 4h16v16H4zM10 4v16'
+  panel: 'M4 4h16v16H4zM10 4v16',
+  mic: 'M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3ZM19 10v2a7 7 0 0 1-14 0v-2M12 19v3M8 22h8',
+  volume: 'M11 5 6 9H2v6h4l5 4V5Zm4.5 3.5a5 5 0 0 1 0 7m2.8-9.8a9 9 0 0 1 0 12.6',
+  volumeOff: 'M11 5 6 9H2v6h4l5 4V5Zm11 4-6 6m0-6 6 6',
+  stop: 'M6 6h12v12H6z'
 };
-function Icon({ name, size = 18 }) {
+export function Icon({ name, size = 18 }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={icons[name]} /></svg>;
+}
+
+export function VoiceControls({
+  voiceConfig = DEFAULT_VOICE_CONFIG,
+  voiceState = 'idle',
+  recordingTick = { elapsedSec: 0, remainingSec: 60, warning: false },
+  autoTts = true,
+  speaking = false,
+  disabled = false,
+  sending = false,
+  loading = false,
+  archived = false,
+  onToggleAutoTts,
+  onStopSpeaking,
+  onMicClick
+}) {
+  const asrEnabled = Boolean(voiceConfig?.asrEnabled);
+  const ttsEnabled = Boolean(voiceConfig?.ttsEnabled);
+  if (!asrEnabled && !ttsEnabled) return null;
+
+  const micDisabled = disabled || sending || loading || archived || voiceState === 'transcribing';
+  const recording = voiceState === 'recording';
+  const transcribing = voiceState === 'transcribing';
+
+  return <>
+    {ttsEnabled && <button
+      type="button"
+      className={'quiet voice-toggle' + (autoTts ? ' voice-toggle--on' : '')}
+      aria-pressed={Boolean(autoTts)}
+      onClick={onToggleAutoTts}
+    >
+      <Icon name={autoTts ? 'volume' : 'volumeOff'} size={15} />
+      <span>{autoTts ? '自动播报 开' : '自动播报 关'}</span>
+    </button>}
+    {ttsEnabled && speaking && <button
+      type="button"
+      className="quiet voice-stop"
+      onClick={onStopSpeaking}
+    >
+      <Icon name="stop" size={14} />
+      <span>停止播报</span>
+    </button>}
+    {asrEnabled && <button
+      type="button"
+      className={'quiet voice-btn' + (recording ? ' voice-btn--recording' : '') + (transcribing ? ' voice-btn--busy' : '')}
+      disabled={micDisabled}
+      aria-pressed={recording}
+      aria-label={recording ? '停止录音并发送' : transcribing ? '正在识别语音' : '开始语音输入'}
+      onClick={onMicClick}
+    >
+      {recording ? <>
+        <span className="voice-dot" aria-hidden="true" />
+        <span>{formatRecordingDuration(recordingTick?.elapsedSec ?? 0)}</span>
+        <span>{recordingTick?.warning ? `剩 ${recordingTick.remainingSec}s · 点击发送` : '点击发送'}</span>
+      </> : transcribing ? <span>识别中…</span> : <>
+        <Icon name="mic" size={15} />
+        <span>语音</span>
+      </>}
+    </button>}
+  </>;
 }
 
 async function json(url, body) {
@@ -44,9 +154,26 @@ const suggestions = [
   ['image', '查看任务结果', null]
 ];
 
-function Thread({ selection, device, catalog, modelName, disabled, onUpdate, onCreated, onTaskChange, debug }) {
+export function Thread({
+  selection,
+  device,
+  catalog,
+  modelName,
+  disabled,
+  onUpdate,
+  onCreated,
+  onTaskChange,
+  debug,
+  voiceConfig = DEFAULT_VOICE_CONFIG,
+  autoTts = true,
+  onToggleAutoTts
+}) {
   const recordKey = selection.key ?? selection.id;
-  const state = useSyncExternalStore(sessionStore.subscribe, () => sessionStore.get(recordKey));
+  const state = useSyncExternalStore(
+    sessionStore.subscribe,
+    () => sessionStore.get(recordKey),
+    () => sessionStore.get(recordKey)
+  );
   const { session, history, draft, area, areaOpen, loading, paging, error, atBottom, request, lifecycle } = state;
   const sending = ['pending', 'queued'].includes(request.state);
   const set = (field, value) => sessionStore.update(recordKey, previous => ({
@@ -74,6 +201,35 @@ function Thread({ selection, device, catalog, modelName, disabled, onUpdate, onC
   }, [recordKey]);
   const pageBusy = useRef(false);
   const mounted = useRef(true);
+  const [voiceState, setVoiceState] = useState('idle');
+  const [recordingTick, setRecordingTick] = useState({
+    elapsedSec: 0,
+    remainingSec: voiceConfig?.maxDurationSec ?? 60,
+    warning: false
+  });
+  const [voiceNotice, setVoiceNotice] = useState('');
+  const [ttsState, setTtsState] = useState({ speaking: false, speakingMessageId: null });
+  const voiceStateRef = useRef('idle');
+  const voiceAttemptRef = useRef(0);
+  const micStoppingRef = useRef(false);
+  const voiceRecorderRef = useRef(null);
+  const asrAbortRef = useRef(null);
+  const autoTtsRef = useRef(autoTts);
+  const voiceConfigRef = useRef(voiceConfig);
+  autoTtsRef.current = autoTts;
+  voiceConfigRef.current = voiceConfig;
+
+  const voicePlayerRef = useRef(null);
+  if (!voicePlayerRef.current) {
+    voicePlayerRef.current = createVoicePlayer({
+      onStateChange: next => {
+        if (mounted.current) {
+          setTtsState({ speaking: next.speaking, speakingMessageId: next.speakingMessageId });
+        }
+      }
+    });
+  }
+
   const chatId = session?.id ?? selection.id;
   const taskFeed = useTaskFeed(chatId);
   const historyCount = history.items.length;
@@ -105,7 +261,16 @@ function Thread({ selection, device, catalog, modelName, disabled, onUpdate, onC
   useEffect(() => {
     mounted.current = true;
     sessionStore.select(recordKey);
-    if (!chatId) return () => { mounted.current = false; };
+    if (!chatId) return () => {
+      mounted.current = false;
+      voiceAttemptRef.current++;
+      micStoppingRef.current = false;
+      voiceStateRef.current = 'idle';
+      void voiceRecorderRef.current?.cancel();
+      asrAbortRef.current?.abort();
+      asrAbortRef.current = null;
+      voicePlayerRef.current?.stop();
+    };
     let current = true;
     set('loading', !session);
     json(path(chatId) + '?resetQueryFocus=1').then(data => {
@@ -115,9 +280,48 @@ function Thread({ selection, device, catalog, modelName, disabled, onUpdate, onC
     return () => {
       current = false;
       mounted.current = false;
+      voiceAttemptRef.current++;
+      micStoppingRef.current = false;
+      voiceStateRef.current = 'idle';
+      void voiceRecorderRef.current?.cancel();
+      asrAbortRef.current?.abort();
+      asrAbortRef.current = null;
+      voicePlayerRef.current?.stop();
       list.current?.getState(scroll => sessionStore.update(recordKey, { scroll }));
     };
   }, [recordKey]);
+
+  useEffect(() => {
+    voicePlayerRef.current?.setEnabled(Boolean(voiceConfig?.ttsEnabled && autoTts));
+  }, [voiceConfig?.ttsEnabled, autoTts]);
+
+  const cancelVoice = useCallback(() => {
+    voiceAttemptRef.current++;
+    micStoppingRef.current = false;
+    if (voiceStateRef.current === 'recording') {
+      void voiceRecorderRef.current?.cancel();
+      voiceStateRef.current = 'idle';
+      setVoiceState('idle');
+      setVoiceNotice('');
+    } else if (voiceStateRef.current === 'transcribing') {
+      asrAbortRef.current?.abort();
+      asrAbortRef.current = null;
+      voiceStateRef.current = 'idle';
+      setVoiceState('idle');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (voiceState === 'idle') return;
+    const onKeyDown = event => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        cancelVoice();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [voiceState, cancelVoice]);
 
   useEffect(() => {
     if (!chatId || !sending || state.localRequest) return;
@@ -161,12 +365,21 @@ function Thread({ selection, device, catalog, modelName, disabled, onUpdate, onC
       setError('上一条还在处理中');
       return;
     }
+    setVoiceNotice('');
     const clientRequestId = crypto.randomUUID();
     const previousRequest = current.request;
     if (!confirming) sessionStore.update(recordKey, { request: { state: 'pending', client_request_id: clientRequestId },
       lifecycle: 'pending', localRequest: true, error: '', lastSubmission: { text, action } });
     let active = current.session;
     const key = clientRequestId;
+    const shouldSpeak = Boolean(voiceConfigRef.current?.ttsEnabled && autoTtsRef.current
+      && mounted.current && sessionStore.isSelected(recordKey));
+    if (shouldSpeak) {
+      voicePlayerRef.current?.unlock();
+      voicePlayerRef.current?.beginTurn(key);
+    } else {
+      voicePlayerRef.current?.stop();
+    }
     const patchReply = fn => setHistory(previous => ({ ...previous,
       items: previous.items.map(item => item.clientKey === key ? fn(item) : item) }));
     const scrollToReply = () => {
@@ -208,6 +421,9 @@ function Thread({ selection, device, catalog, modelName, disabled, onUpdate, onC
             return next.item;
           });
           if (type === 'answer_delta') streamState.hasAnswerDelta = true;
+          if ((type === 'answer_delta' || type === 'delta') && mounted.current && sessionStore.isSelected(recordKey)) {
+            voicePlayerRef.current?.onStreamEvent(type, data);
+          }
           if (shouldScroll) scrollToReply();
         }
         if (type === 'error') throw new Error(data.text);
@@ -221,12 +437,16 @@ function Thread({ selection, device, catalog, modelName, disabled, onUpdate, onC
             if (item.clientKey === key + '-user') return { ...item, id: data.userMessageId };
             return item;
           }) }));
+          if (mounted.current && sessionStore.isSelected(recordKey)) {
+            voicePlayerRef.current?.onTurnDone(data.reply, data.assistantMessageId ?? key, key);
+          }
           scrollToReply();
         }
       }
       if (!completed) throw new Error('连接已中断，正在核对会话记录。');
       if (!confirming) sessionStore.complete(recordKey, finalRequest);
     } catch (err) {
+      if (mounted.current && sessionStore.isSelected(recordKey)) voicePlayerRef.current?.stop();
       setError(err.message);
       let status = { state: 'failed', client_request_id: clientRequestId };
       if (active) {
@@ -247,6 +467,7 @@ function Thread({ selection, device, catalog, modelName, disabled, onUpdate, onC
   }
 
   async function cancelRequest() {
+    voicePlayerRef.current?.stop();
     if (!chatId) return;
     try {
       await json(path(chatId) + '/request/cancel', { client_request_id: request.client_request_id });
@@ -258,7 +479,150 @@ function Thread({ selection, device, catalog, modelName, disabled, onUpdate, onC
     } catch (err) { setError(err.message); }
   }
 
-  const areas = [...new Set(catalog.points.map(point => point.area))];
+  async function processRecordedAudio(result, attemptId) {
+    if (attemptId !== voiceAttemptRef.current) return;
+    if (!result) {
+      if (mounted.current && attemptId === voiceAttemptRef.current) {
+        voiceStateRef.current = 'idle';
+        setVoiceState('idle');
+      }
+      return;
+    }
+    if (result.silent) {
+      if (mounted.current && attemptId === voiceAttemptRef.current) {
+        voiceStateRef.current = 'idle';
+        setVoiceState('idle');
+        setVoiceNotice('未检测到有效语音，请靠近麦克风重试');
+      }
+      return;
+    }
+    if (!mounted.current || !sessionStore.isSelected(recordKey) || attemptId !== voiceAttemptRef.current) return;
+    voiceStateRef.current = 'transcribing';
+    setVoiceState('transcribing');
+    const controller = new AbortController();
+    asrAbortRef.current = controller;
+    try {
+      const response = await fetch('/api/voice/asr', {
+        method: 'POST',
+        headers: { 'Content-Type': 'audio/wav' },
+        body: result.wavBytes,
+        signal: controller.signal
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(payload.error || '语音识别失败，请重试。');
+      }
+      if (!mounted.current || !sessionStore.isSelected(recordKey) || controller.signal.aborted || attemptId !== voiceAttemptRef.current) return;
+      const recognized = typeof payload.text === 'string' ? payload.text.trim() : '';
+      if (!recognized) {
+        setVoiceNotice('未检测到有效语音，请靠近麦克风重试');
+        return;
+      }
+      if (result.reason === 'max_duration') {
+        const latestDraft = sessionStore.get(recordKey).draft;
+        set('draft', appendRecognizedDraft(latestDraft, recognized));
+        setVoiceNotice('单次录音已达 60 秒上限，识别内容已填入输入框，可继续补充或核对后发送。');
+        requestAnimationFrame(() => composer.current?.focus());
+      } else {
+        voiceStateRef.current = 'idle';
+        setVoiceState('idle');
+        await send(recognized);
+        return;
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError' || attemptId !== voiceAttemptRef.current) return;
+      if (mounted.current) setVoiceNotice(err?.message || '语音识别失败，请重试。');
+    } finally {
+      if (asrAbortRef.current === controller) asrAbortRef.current = null;
+      if (mounted.current && attemptId === voiceAttemptRef.current) {
+        voiceStateRef.current = 'idle';
+        setVoiceState('idle');
+      }
+    }
+  }
+
+  async function handleMicClick() {
+    voicePlayerRef.current?.unlock();
+    voicePlayerRef.current?.stop();
+    setVoiceNotice('');
+
+    if (voiceStateRef.current === 'recording') {
+      if (micStoppingRef.current) return;
+      const recorder = voiceRecorderRef.current;
+      if (!recorder) return;
+      const attemptId = voiceAttemptRef.current;
+      if (!recorder.isRecording()) {
+        cancelVoice();
+        return;
+      }
+      micStoppingRef.current = true;
+      try {
+        const result = await recorder.stop();
+        if (attemptId !== voiceAttemptRef.current) return;
+        await processRecordedAudio(result, attemptId);
+      } catch (err) {
+        if (mounted.current && attemptId === voiceAttemptRef.current) {
+          voiceStateRef.current = 'idle';
+          setVoiceState('idle');
+          setVoiceNotice(err?.message || '停止录音失败。');
+        }
+      } finally {
+        if (attemptId === voiceAttemptRef.current) {
+          micStoppingRef.current = false;
+        }
+      }
+      return;
+    }
+
+    if (voiceStateRef.current !== 'idle' || disabled || sending || loading || archived) return;
+
+    const attemptId = ++voiceAttemptRef.current;
+    micStoppingRef.current = false;
+    const maxSec = voiceConfigRef.current?.maxDurationSec || 60;
+    const recorder = createVoiceRecorder({
+      maxDurationSec: maxSec,
+      warnRemainingSec: 10,
+      onTick: tick => {
+        if (mounted.current && attemptId === voiceAttemptRef.current) setRecordingTick(tick);
+      },
+      onAutoStop: autoResult => {
+        if (attemptId === voiceAttemptRef.current) {
+          void processRecordedAudio(autoResult, attemptId);
+        }
+      }
+    });
+    voiceRecorderRef.current = recorder;
+    setRecordingTick({ elapsedSec: 0, remainingSec: maxSec, warning: false });
+    voiceStateRef.current = 'recording';
+    setVoiceState('recording');
+    try {
+      await recorder.start();
+      if (attemptId !== voiceAttemptRef.current) {
+        void recorder.cancel();
+        return;
+      }
+      if ((!mounted.current || !recorder.isRecording()) && mounted.current && voiceStateRef.current === 'recording') {
+        voiceStateRef.current = 'idle';
+        setVoiceState('idle');
+      }
+    } catch (err) {
+      if (mounted.current && attemptId === voiceAttemptRef.current) {
+        voiceStateRef.current = 'idle';
+        setVoiceState('idle');
+        setVoiceNotice(err?.message || '无法启动录音，请检查麦克风权限。');
+      }
+    }
+  }
+
+  function handleToggleAutoTts() {
+    voicePlayerRef.current?.unlock();
+    if (autoTtsRef.current) voicePlayerRef.current?.stop();
+    onToggleAutoTts?.();
+  }
+
+  const areas = [...new Set(catalog.points.flatMap(point =>
+    Array.isArray(point.regions) && point.regions.length ? point.regions : [point.region ?? point.area].filter(Boolean)
+  ))];
   const phase = taskFeed.tasks.some(task => task.status === 'dispatch_unknown')
     || (!taskFeed.tasks.length && session?.phase === 'dispatch_unknown') ? 'dispatch_unknown' : 'draft';
   const canChooseArea = phase === 'draft';
@@ -318,23 +682,32 @@ function Thread({ selection, device, catalog, modelName, disabled, onUpdate, onC
         itemContent={(_index, item) => <Message message={item} pendingId={pending?.id} archived={archived}
           locationChoiceId={session?.locationChoice?.id} pendingRouteEditId={session?.pendingRouteEdit?.id} onScope={setArea}
           taskDraft={taskDraft} conversationDeviceId={device.id} interpretationId={interpretationId}
-          debug={debug} fallback={session?.fallback} confirmationDisabled={disabled} taskById={taskById} taskByDeviceId={taskByDeviceId} disabled={disabled || sending} onChoice={choose} onAction={send} />} />
+          debug={debug} fallback={session?.fallback} confirmationDisabled={disabled} taskById={taskById} taskByDeviceId={taskByDeviceId}
+          disabled={disabled || sending} onChoice={choose} onAction={send}
+          ttsEnabled={Boolean(voiceConfig?.ttsEnabled)}
+          speakingMessageId={ttsState.speakingMessageId}
+          onReplay={msg => {
+            voicePlayerRef.current?.unlock();
+            voicePlayerRef.current?.replayMessage(msg);
+          }}
+          onStopSpeaking={() => voicePlayerRef.current?.stop()} />} />
       {!atBottom && <button className="latest" onClick={() => list.current?.scrollToIndex({ index: 'LAST', align: 'end' })}>↓ 最新消息</button>}
     </div>}
     <div className="composer-zone">
       {error && <div className="notice" role="status">{error}<button aria-label="关闭提示" onClick={() => setError('')}>×</button></div>}
+      {voiceNotice && <div className="notice voice-notice" role="status"><span>{voiceNotice}</span><button type="button" aria-label="关闭语音提示" onClick={() => setVoiceNotice('')}>×</button></div>}
       {sending && <button type="button" className="quiet stop-generation" onClick={cancelRequest}>停止生成</button>}
       {lifecycle === 'failed' && state.lastSubmission && <button type="button" className="quiet" onClick={() => send(state.lastSubmission.text, state.lastSubmission.action)}>重试上一条请求</button>}
-      {!archived && <form className="composer" onSubmit={event => { event.preventDefault(); send(draft); }}>
+      {!archived && <form className="composer" onSubmit={event => { event.preventDefault(); if (voiceState === 'idle') send(draft); }}>
         <div className={'draft-target' + (targetDeviceId && targetDeviceId !== device.id ? ' draft-target--cross' : '')} role="status">
           本次目标设备：{targetDeviceName}
         </div>
-        <textarea ref={composer} value={draft} onChange={event => set('draft', event.target.value)} rows={2} maxLength={1000}
+        <textarea ref={composer} value={draft} onChange={event => { set('draft', event.target.value); if (voiceNotice) setVoiceNotice(''); }} rows={2} maxLength={1000}
           aria-label="消息" placeholder="给巡检助手发消息…"
           onKeyDown={event => {
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
-              send(draft);
+              if (voiceState === 'idle') send(draft);
             }
           }} />
         <div className="composer-actions">
@@ -349,7 +722,21 @@ function Thread({ selection, device, catalog, modelName, disabled, onUpdate, onC
           {unfinished > 0 && <button type="button" className="quiet" disabled={disabled || sending}
             onClick={() => send('选择要取消的任务', { type: 'cancel_request' })}>取消任务</button>}
           <small className="composer-model" title={modelName ?? '未配置模型'}>{modelName ?? '未配置模型'}</small>
-          <button type="submit" className="send" aria-label="发送" disabled={disabled || sending || loading || !draft.trim()}><Icon name="arrow" size={20} /></button>
+          <VoiceControls
+            voiceConfig={voiceConfig}
+            voiceState={voiceState}
+            recordingTick={recordingTick}
+            autoTts={autoTts}
+            speaking={ttsState.speaking}
+            disabled={disabled}
+            sending={sending}
+            loading={loading}
+            archived={archived}
+            onToggleAutoTts={handleToggleAutoTts}
+            onStopSpeaking={() => voicePlayerRef.current?.stop()}
+            onMicClick={handleMicClick}
+          />
+          <button type="submit" className="send" aria-label="发送" disabled={disabled || sending || loading || voiceState !== 'idle' || !draft.trim()}><Icon name="arrow" size={20} /></button>
         </div>
         {canChooseArea && areaOpen && <div className="area-picker">
           <select aria-label="点位名称限定区域" value={area} onChange={event => setArea(event.target.value)}>
@@ -370,21 +757,59 @@ function SessionIndicator({ state }) {
   return label && <small className={'session-indicator session-indicator--' + state.lifecycle} role="status">{label}</small>;
 }
 
-function App() {
+export function App() {
   const [data, setData] = useState(null);
   const [failure, setFailure] = useState('');
+  const [voiceConfig, setVoiceConfig] = useState(DEFAULT_VOICE_CONFIG);
+  const [autoTts, setAutoTts] = useState(readAutoTtsPreference);
   const [selection, setSelection] = useState(() => {
-    try { return JSON.parse(sessionStorage.getItem('inspection-selection') ?? 'null'); }
-    catch { return null; }
+    try {
+      return typeof sessionStorage !== 'undefined'
+        ? JSON.parse(sessionStorage.getItem('inspection-selection') ?? 'null')
+        : null;
+    } catch { return null; }
   });
-  const [debug, setDebug] = useState(() => localStorage.getItem('inspection-debug') === '1');
+  const [debug, setDebug] = useState(() => {
+    try {
+      return typeof localStorage !== 'undefined' && localStorage.getItem('inspection-debug') === '1';
+    } catch { return false; }
+  });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const selectionRef = useRef(selection);
   useEffect(() => {
     selectionRef.current = selection;
-    if (selection?.id) sessionStorage.setItem('inspection-selection', JSON.stringify({ id: selection.id, deviceId: selection.deviceId, key: selection.id }));
-    else sessionStorage.removeItem('inspection-selection');
+    try {
+      if (typeof sessionStorage === 'undefined') return;
+      if (selection?.id) sessionStorage.setItem('inspection-selection', JSON.stringify({ id: selection.id, deviceId: selection.deviceId, key: selection.id }));
+      else sessionStorage.removeItem('inspection-selection');
+    } catch {
+      // ignore storage errors
+    }
   }, [selection]);
+  useEffect(() => {
+    let active = true;
+    fetch('/api/voice/config')
+      .then(res => (res.ok ? res.json() : null))
+      .then(cfg => {
+        if (!active || !cfg || typeof cfg !== 'object') return;
+        setVoiceConfig({
+          enabled: Boolean(cfg.enabled),
+          asrEnabled: Boolean(cfg.asrEnabled),
+          ttsEnabled: Boolean(cfg.ttsEnabled),
+          maxDurationSec: Number.isFinite(cfg.maxDurationSec) ? cfg.maxDurationSec : 60,
+          maxTextChars: Number.isFinite(cfg.maxTextChars) ? cfg.maxTextChars : 400
+        });
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
+  function toggleAutoTts() {
+    setAutoTts(previous => {
+      const next = !previous;
+      writeAutoTtsPreference(next);
+      return next;
+    });
+  }
   const [, setSessionRevision] = useState(0);
   useEffect(() => sessionStore.subscribe(() => setSessionRevision(value => value + 1)), []);
   const [removing, setRemoving] = useState(false);
@@ -583,7 +1008,12 @@ function App() {
         </section>)}
       </div>
       <button type="button" className="quiet settings-toggle" onClick={() => setSettingsOpen(value => !value)}>设置</button>
-      {settingsOpen && <label className="debug-setting"><input type="checkbox" checked={debug} onChange={event => { setDebug(event.target.checked); localStorage.setItem('inspection-debug', event.target.checked ? '1' : '0'); }} />显示调试信息</label>}
+      {settingsOpen && <label className="debug-setting"><input type="checkbox" checked={debug} onChange={event => {
+        setDebug(event.target.checked);
+        try {
+          if (typeof localStorage !== 'undefined') localStorage.setItem('inspection-debug', event.target.checked ? '1' : '0');
+        } catch {}
+      }} />显示调试信息</label>}
       <div className="sidebar-footer"><span className="local-indicator" /> {data.catalog.environment === 'live' ? '网关接入' : '本地模拟'} <small>{data.mode === 'model' ? '模型解析' : '仅页面操作'}</small></div>
     </aside>
     {menuChat && !controlsBusy && <div className="chat-context-menu" role="menu" aria-label="会话操作" ref={menuRef}
@@ -615,7 +1045,7 @@ function App() {
       </div>}
       {schedulesOpen ? <SchedulePanel catalog={data.catalog} deviceId={selectedDevice.id} onClose={() => setSchedulesOpen(false)} /> :
         <Thread key={selection?.key ?? 'initial'} selection={selection ?? { id: null, key: 'initial' }} device={selectedDevice} catalog={data.catalog}
-        modelName={data.modelName} disabled={removing} debug={debug} onUpdate={() => reload()}
+        modelName={data.modelName} disabled={removing} debug={debug} voiceConfig={voiceConfig} autoTts={autoTts} onToggleAutoTts={toggleAutoTts} onUpdate={() => reload()}
         onCreated={(key, id, deviceId) => {
           const selected = selectionRef.current;
           if ((selected?.key ?? 'initial') === key) {
@@ -641,4 +1071,7 @@ function App() {
   </div>;
 }
 
-createRoot(document.getElementById('root')).render(<App />);
+if (typeof document !== 'undefined') {
+  const rootEl = document.getElementById('root');
+  if (rootEl) createRoot(rootEl).render(<App />);
+}

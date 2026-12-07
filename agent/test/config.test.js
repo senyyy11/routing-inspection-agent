@@ -16,7 +16,8 @@ import {
   parseRequestConfig,
   parseSemanticConfig,
   parseSiteTimeZone,
-  parseTurnLogConfig
+  parseTurnLogConfig,
+  parseVoiceConfig
 } from '../backend/config.js';
 
 const minimalValidEnv = {
@@ -74,6 +75,42 @@ test('loadConfig returns all legacy and upgrade defaults with minimal env', () =
     recentBudgetBytes: 8000,
     summaryTriggerTurns: 6,
     recallTopK: 4
+  });
+  assert.deepEqual(cfg.voice, {
+    enabled: false,
+    maxDurationSec: 60,
+    asr: {
+      enabled: false,
+      provider: 'volcengine',
+      baseUrl: 'https://openspeech.bytedance.com',
+      path: '/api/v3/auc/bigmodel/recognize/flash',
+      appId: '',
+      accessKey: '',
+      resourceId: '',
+      apiKey: '',
+      model: '',
+      timeoutMs: 20000,
+      maxBytes: 5242880,
+      concurrency: 2,
+      mockText: ''
+    },
+    tts: {
+      enabled: false,
+      provider: 'volcengine',
+      baseUrl: 'https://openspeech.bytedance.com',
+      path: '/api/v1/tts',
+      appId: '',
+      accessKey: '',
+      resourceId: '',
+      cluster: '',
+      apiKey: '',
+      model: '',
+      voice: '',
+      format: 'mp3',
+      timeoutMs: 15000,
+      maxChars: 400,
+      concurrency: 4
+    }
   });
   assert.deepEqual(cfg.ui, { devRebuild: false });
 });
@@ -277,4 +314,268 @@ test('boundary values and invalid §2.4 env variables validate strictly and name
     ...minimalValidEnv,
     AGENT_THINKING: 'invalid'
   }), /AGENT_THINKING/);
+});
+
+test('parseVoiceConfig handles volcengine auto-enable, credential fallback, mock mode, and explicit flags', () => {
+  const unsetOpenAi = parseVoiceConfig({ VOICE_PROVIDER: 'openai-compat' });
+  assert.equal(unsetOpenAi.enabled, false);
+  assert.equal(unsetOpenAi.asr.enabled, false);
+  assert.equal(unsetOpenAi.tts.enabled, false);
+
+  const volcFallback = parseVoiceConfig({
+    VOLC_SPEECH_APP_ID: 'volc-app-1',
+    VOLC_SPEECH_ACCESS_KEY: 'volc-ak-1'
+  });
+  assert.equal(volcFallback.enabled, true);
+  assert.equal(volcFallback.asr.enabled, true);
+  assert.equal(volcFallback.tts.enabled, true);
+  assert.equal(volcFallback.asr.provider, 'volcengine');
+  assert.equal(volcFallback.tts.provider, 'volcengine');
+  assert.equal(volcFallback.asr.appId, 'volc-app-1');
+  assert.equal(volcFallback.asr.accessKey, 'volc-ak-1');
+  assert.equal(volcFallback.tts.appId, 'volc-app-1');
+  assert.equal(volcFallback.tts.accessKey, 'volc-ak-1');
+  assert.equal(volcFallback.asr.baseUrl, 'https://openspeech.bytedance.com');
+  assert.equal(volcFallback.tts.format, 'mp3');
+
+  const volcCustom = parseVoiceConfig({
+    VOICE_APP_ID: 'shared-app',
+    VOICE_ACCESS_KEY: 'shared-ak',
+    VOLC_SPEECH_APP_ID: 'legacy-app',
+    VOICE_ASR_APP_ID: 'asr-app',
+    VOICE_TTS_ACCESS_KEY: 'tts-ak',
+    VOICE_ASR_RESOURCE_ID: 'volc.bigasr.auc_turbo',
+    VOICE_TTS_RESOURCE_ID: 'volc.service_type.10029',
+    VOICE_TTS_CLUSTER: 'volcano_tts',
+    VOICE_ASR_PATH: 'custom/asr',
+    VOICE_TTS_PATH: '/custom/tts'
+  });
+  assert.equal(volcCustom.asr.appId, 'asr-app');
+  assert.equal(volcCustom.asr.accessKey, 'shared-ak');
+  assert.equal(volcCustom.tts.appId, 'shared-app');
+  assert.equal(volcCustom.tts.accessKey, 'tts-ak');
+  assert.equal(volcCustom.asr.resourceId, 'volc.bigasr.auc_turbo');
+  assert.equal(volcCustom.tts.resourceId, 'volc.service_type.10029');
+  assert.equal(volcCustom.tts.cluster, 'volcano_tts');
+  assert.equal(volcCustom.asr.path, '/custom/asr');
+  assert.equal(volcCustom.tts.path, '/custom/tts');
+
+  const mockCfg = parseVoiceConfig({
+    VOICE_PROVIDER: 'mock',
+    VOICE_ASR_MOCK_TEXT: '测试语音指令'
+  });
+  assert.equal(mockCfg.enabled, true);
+  assert.equal(mockCfg.asr.enabled, true);
+  assert.equal(mockCfg.tts.enabled, true);
+  assert.equal(mockCfg.asr.mockText, '测试语音指令');
+
+  const forcedOffMock = parseVoiceConfig({
+    VOICE_PROVIDER: 'mock',
+    VOICE_ENABLED: 'false'
+  });
+  assert.equal(forcedOffMock.enabled, false);
+  assert.equal(forcedOffMock.asr.enabled, false);
+  assert.equal(forcedOffMock.tts.enabled, false);
+
+  const forcedOffVolc = parseVoiceConfig({
+    VOLC_SPEECH_APP_ID: 'a',
+    VOLC_SPEECH_ACCESS_KEY: 'b',
+    VOICE_ENABLED: '0'
+  });
+  assert.equal(forcedOffVolc.enabled, false);
+
+  assert.throws(() => parseVoiceConfig({ VOICE_ENABLED: 'true' }), /VOICE_APP_ID|VOLC_SPEECH_APP_ID/);
+  assert.throws(() => parseVoiceConfig({ VOICE_APP_ID: 'only-app' }), /VOICE_ACCESS_KEY|VOLC_SPEECH_ACCESS_KEY/);
+  assert.throws(() => parseVoiceConfig({ VOICE_ACCESS_KEY: 'only-ak' }), /VOICE_APP_ID|VOLC_SPEECH_APP_ID/);
+  assert.throws(() => parseVoiceConfig({ VOICE_ENABLED: 'maybe' }), /VOICE_ENABLED/);
+});
+
+test('parseVoiceConfig supports openai-compat, split providers, boundaries, and strict validation', () => {
+  const openAiFull = parseVoiceConfig({
+    VOICE_PROVIDER: 'openai-compat',
+    VOICE_BASE_URL: 'https://voice.example.com/v1/',
+    VOICE_API_KEY: 'sk-voice',
+    VOICE_ASR_MODEL: 'whisper-1',
+    VOICE_TTS_MODEL: 'tts-1',
+    VOICE_TTS_VOICE: 'alloy',
+    VOICE_TTS_FORMAT: 'wav'
+  });
+  assert.equal(openAiFull.enabled, true);
+  assert.equal(openAiFull.asr.enabled, true);
+  assert.equal(openAiFull.tts.enabled, true);
+  assert.equal(openAiFull.asr.baseUrl, 'https://voice.example.com/v1');
+  assert.equal(openAiFull.tts.baseUrl, 'https://voice.example.com/v1');
+  assert.equal(openAiFull.tts.format, 'wav');
+
+  const splitBoth = parseVoiceConfig({
+    VOICE_ASR_PROVIDER: 'mock',
+    VOICE_TTS_PROVIDER: 'openai-compat',
+    VOICE_TTS_BASE_URL: 'https://tts.example.com/v1/',
+    VOICE_TTS_API_KEY: 'k-tts',
+    VOICE_TTS_MODEL: 'tts-1'
+  });
+  assert.equal(splitBoth.enabled, true);
+  assert.equal(splitBoth.asr.enabled, true);
+  assert.equal(splitBoth.tts.enabled, true);
+  assert.equal(splitBoth.tts.baseUrl, 'https://tts.example.com/v1');
+
+  const splitAsrOnly = parseVoiceConfig({ VOICE_ASR_PROVIDER: 'mock' });
+  assert.equal(splitAsrOnly.enabled, true);
+  assert.equal(splitAsrOnly.asr.enabled, true);
+  assert.equal(splitAsrOnly.tts.enabled, false);
+
+  const openAiAsrOnly = parseVoiceConfig({
+    VOICE_PROVIDER: 'openai-compat',
+    VOICE_BASE_URL: 'https://voice.example.com/v1',
+    VOICE_API_KEY: 'sk-voice',
+    VOICE_ASR_MODEL: 'whisper-1'
+  });
+  assert.equal(openAiAsrOnly.enabled, true);
+  assert.equal(openAiAsrOnly.asr.enabled, true);
+  assert.equal(openAiAsrOnly.tts.enabled, false);
+
+  // Missing required openai-compat fields
+  assert.throws(
+    () => parseVoiceConfig({ VOICE_ENABLED: 'true', VOICE_PROVIDER: 'openai-compat' }),
+    /VOICE_ASR_BASE_URL|VOICE_BASE_URL/
+  );
+  assert.throws(
+    () => parseVoiceConfig({ VOICE_PROVIDER: 'openai-compat', VOICE_BASE_URL: 'https://v.example.com/v1' }),
+    /VOICE_ASR_API_KEY|VOICE_API_KEY/
+  );
+  assert.throws(
+    () => parseVoiceConfig({ VOICE_PROVIDER: 'openai-compat', VOICE_BASE_URL: 'https://v.example.com/v1', VOICE_API_KEY: 'sk' }),
+    /VOICE_ASR_MODEL/
+  );
+  assert.throws(
+    () => parseVoiceConfig({ VOICE_TTS_PROVIDER: 'openai-compat', VOICE_TTS_BASE_URL: 'https://tts.example.com/v1', VOICE_TTS_API_KEY: 'sk' }),
+    /VOICE_TTS_MODEL/
+  );
+
+  // Inclusive min/max boundaries pass
+  const minBounds = parseVoiceConfig({
+    VOICE_ASR_TIMEOUT_MS: '2000',
+    VOICE_TTS_TIMEOUT_MS: '2000',
+    VOICE_ASR_MAX_BYTES: '65536',
+    VOICE_TTS_MAX_CHARS: '50',
+    VOICE_ASR_CONCURRENCY: '1',
+    VOICE_TTS_CONCURRENCY: '1'
+  });
+  assert.equal(minBounds.asr.timeoutMs, 2000);
+  assert.equal(minBounds.tts.timeoutMs, 2000);
+  assert.equal(minBounds.asr.maxBytes, 65536);
+  assert.equal(minBounds.tts.maxChars, 50);
+  assert.equal(minBounds.asr.concurrency, 1);
+  assert.equal(minBounds.tts.concurrency, 1);
+
+  const maxBounds = parseVoiceConfig({
+    VOICE_ASR_TIMEOUT_MS: '60000',
+    VOICE_TTS_TIMEOUT_MS: '60000',
+    VOICE_ASR_MAX_BYTES: '20971520',
+    VOICE_TTS_MAX_CHARS: '1000',
+    VOICE_ASR_CONCURRENCY: '20',
+    VOICE_TTS_CONCURRENCY: '40'
+  });
+  assert.equal(maxBounds.asr.timeoutMs, 60000);
+  assert.equal(maxBounds.tts.timeoutMs, 60000);
+  assert.equal(maxBounds.asr.maxBytes, 20971520);
+  assert.equal(maxBounds.tts.maxChars, 1000);
+  assert.equal(maxBounds.asr.concurrency, 20);
+  assert.equal(maxBounds.tts.concurrency, 40);
+
+  // Out-of-range & invalid enums/URLs/paths throw even when VOICE_ENABLED=false
+  assert.throws(() => parseVoiceConfig({ VOICE_ENABLED: 'false', VOICE_ASR_TIMEOUT_MS: '1999' }), /VOICE_ASR_TIMEOUT_MS/);
+  assert.throws(() => parseVoiceConfig({ VOICE_ASR_TIMEOUT_MS: '60001' }), /VOICE_ASR_TIMEOUT_MS/);
+  assert.throws(() => parseVoiceConfig({ VOICE_TTS_TIMEOUT_MS: '1999' }), /VOICE_TTS_TIMEOUT_MS/);
+  assert.throws(() => parseVoiceConfig({ VOICE_TTS_TIMEOUT_MS: '60001' }), /VOICE_TTS_TIMEOUT_MS/);
+  assert.throws(() => parseVoiceConfig({ VOICE_ASR_MAX_BYTES: '65535' }), /VOICE_ASR_MAX_BYTES/);
+  assert.throws(() => parseVoiceConfig({ VOICE_ASR_MAX_BYTES: '20971521' }), /VOICE_ASR_MAX_BYTES/);
+  assert.throws(() => parseVoiceConfig({ VOICE_TTS_MAX_CHARS: '49' }), /VOICE_TTS_MAX_CHARS/);
+  assert.throws(() => parseVoiceConfig({ VOICE_TTS_MAX_CHARS: '1001' }), /VOICE_TTS_MAX_CHARS/);
+  assert.throws(() => parseVoiceConfig({ VOICE_ASR_CONCURRENCY: '0' }), /VOICE_ASR_CONCURRENCY/);
+  assert.throws(() => parseVoiceConfig({ VOICE_ASR_CONCURRENCY: '21' }), /VOICE_ASR_CONCURRENCY/);
+  assert.throws(() => parseVoiceConfig({ VOICE_TTS_CONCURRENCY: '0' }), /VOICE_TTS_CONCURRENCY/);
+  assert.throws(() => parseVoiceConfig({ VOICE_TTS_CONCURRENCY: '41' }), /VOICE_TTS_CONCURRENCY/);
+  assert.throws(() => parseVoiceConfig({ VOICE_TTS_CONCURRENCY: '1.5' }), /VOICE_TTS_CONCURRENCY/);
+
+  assert.throws(() => parseVoiceConfig({ VOICE_PROVIDER: 'unknown' }), /VOICE_PROVIDER/);
+  assert.throws(() => parseVoiceConfig({ VOICE_ASR_PROVIDER: 'bad' }), /VOICE_ASR_PROVIDER/);
+  assert.throws(() => parseVoiceConfig({ VOICE_TTS_PROVIDER: 'bad' }), /VOICE_TTS_PROVIDER/);
+  assert.throws(() => parseVoiceConfig({ VOICE_TTS_FORMAT: 'ogg' }), /VOICE_TTS_FORMAT/);
+  assert.throws(() => parseVoiceConfig({ VOICE_ENABLED: 'false', VOICE_BASE_URL: 'ftp://bad.host' }), /VOICE_BASE_URL/);
+  assert.throws(() => parseVoiceConfig({ VOICE_ASR_BASE_URL: 'not-a-url' }), /VOICE_ASR_BASE_URL/);
+  assert.throws(() => parseVoiceConfig({ VOICE_TTS_BASE_URL: 'ws://bad.host' }), /VOICE_TTS_BASE_URL/);
+  assert.throws(() => parseVoiceConfig({ VOICE_ASR_PATH: 'https://evil.com/steal' }), /VOICE_ASR_PATH/);
+  assert.throws(() => parseVoiceConfig({ VOICE_TTS_PATH: '//evil.com/tts' }), /VOICE_TTS_PATH/);
+});
+
+test('parseVoiceConfig rejects non-string voice integer env vars and split openai-compat with missing model', () => {
+  // Non-string values (boolean, number, array, object, Symbol) must fail naming the exact voice integer env var
+  const voiceIntVars = [
+    'VOICE_ASR_TIMEOUT_MS',
+    'VOICE_TTS_TIMEOUT_MS',
+    'VOICE_ASR_MAX_BYTES',
+    'VOICE_TTS_MAX_CHARS',
+    'VOICE_ASR_CONCURRENCY',
+    'VOICE_TTS_CONCURRENCY'
+  ];
+  const invalidNonStrings = [true, false, 20000, 1, [20000], {}, Symbol('voice')];
+  for (const envName of voiceIntVars) {
+    for (const badVal of invalidNonStrings) {
+      assert.throws(
+        () => parseVoiceConfig({ [envName]: badVal }),
+        new RegExp(envName),
+        `expected ${envName} to reject ${String(badVal)} naming the env var`
+      );
+    }
+  }
+
+  // Legacy parseIntEnv keeps existing behavior for non-voice callers
+  assert.equal(parsePort({ PORT: 8080 }), 8080);
+
+  // Split mock/volcengine + openai-compat with shared VOICE_BASE_URL/VOICE_API_KEY and missing model throws
+  assert.throws(
+    () =>
+      parseVoiceConfig({
+        VOICE_ASR_PROVIDER: 'mock',
+        VOICE_TTS_PROVIDER: 'openai-compat',
+        VOICE_BASE_URL: 'https://api.example.com/v1',
+        VOICE_API_KEY: 'sk-test'
+      }),
+    /VOICE_TTS_MODEL/
+  );
+  assert.throws(
+    () =>
+      parseVoiceConfig({
+        VOICE_TTS_PROVIDER: 'mock',
+        VOICE_ASR_PROVIDER: 'openai-compat',
+        VOICE_BASE_URL: 'https://api.example.com/v1',
+        VOICE_API_KEY: 'sk-test'
+      }),
+    /VOICE_ASR_MODEL/
+  );
+  assert.throws(
+    () =>
+      parseVoiceConfig({
+        VOICE_ASR_PROVIDER: 'volcengine',
+        VOICE_APP_ID: 'app-1',
+        VOICE_ACCESS_KEY: 'ak-1',
+        VOICE_TTS_PROVIDER: 'openai-compat',
+        VOICE_BASE_URL: 'https://api.example.com/v1',
+        VOICE_API_KEY: 'sk-test'
+      }),
+    /VOICE_TTS_MODEL/
+  );
+
+  // Preserved VOICE_ENABLED='false' behavior even when split openai-compat model is missing
+  const splitDisabled = parseVoiceConfig({
+    VOICE_ENABLED: 'false',
+    VOICE_ASR_PROVIDER: 'mock',
+    VOICE_TTS_PROVIDER: 'openai-compat',
+    VOICE_BASE_URL: 'https://api.example.com/v1',
+    VOICE_API_KEY: 'sk-test'
+  });
+  assert.equal(splitDisabled.enabled, false);
+  assert.equal(splitDisabled.asr.enabled, false);
+  assert.equal(splitDisabled.tts.enabled, false);
 });

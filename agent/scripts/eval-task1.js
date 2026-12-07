@@ -28,7 +28,7 @@ function makeSession(preset) {
     base.tasks = [{
       id: 'local-task-1', chatId: 'eval-chat', deviceId: 'dog-001', taskId: 'dog-task-01', status: 'running',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
-      summary: { device: '一号狗', points: [{ name: '转角咖啡', skill: '开关窗' }] }
+      summary: { device: '一号狗', points: [{ name: '105号楼南侧西', skill: '开关窗' }] }
     }];
   }
   return base;
@@ -56,8 +56,8 @@ function entityMatches(expected, reply, session) {
       const expectedIds = expected.points.map(p => p.id);
       if (JSON.stringify(actualPoints) === JSON.stringify(expectedIds)) tp++;
       else { fn++; fp++; }
-    } else if (reply.errorCode === 'POINT_DETECTION') {
-      // Correctly intercepted unsupported point detection.
+    } else if (['POINT_DETECTION', 'UNSUPPORTED_DETECTION', 'FIRE_CANNOT_DISABLE'].includes(reply.errorCode)) {
+      // Correctly intercepted unsupported detection or disabled fire attempt.
       tp++;
     } else {
       fn++;
@@ -74,7 +74,7 @@ function outcomeMatches(item, reply, session) {
   switch (item.expectedOutcome) {
     case 'propose': return Boolean(reply.proposal?.kind === 'submit');
     case 'clarify_route': return !reply.proposal && session.taskDraft?.missing?.includes('route');
-    case 'intercept_detection': return !reply.proposal && reply.errorCode === 'POINT_DETECTION';
+    case 'intercept_detection': return !reply.proposal && ['POINT_DETECTION', 'UNSUPPORTED_DETECTION', 'FIRE_CANNOT_DISABLE'].includes(reply.errorCode);
     case 'intercept_location': return !reply.proposal && ['POINT_NOT_FOUND', 'POINT_AMBIGUOUS'].includes(reply.errorCode);
     case 'query_ok': return reply.readonly === true && Boolean(reply.queryResults?.length) && reply.queryResults.every(r => r.status === 'ok');
     case 'query_no_task': return reply.readonly === true && reply.queryResults?.some(r => ['not_found', 'none_current'].includes(r.status));

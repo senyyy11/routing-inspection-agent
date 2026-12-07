@@ -94,6 +94,8 @@ export function createMetrics({ clock = Date.now, maxLatencySamples = 200 } = {}
   const embeddingLatency = createLatencyTracker(maxLatencySamples);
   const turnLatency = createLatencyTracker(maxLatencySamples);
   const summaryLatency = createLatencyTracker(maxLatencySamples);
+  const voiceAsrLatency = createLatencyTracker(maxLatencySamples);
+  const voiceTtsLatency = createLatencyTracker(maxLatencySamples);
 
   const state = {};
 
@@ -103,6 +105,8 @@ export function createMetrics({ clock = Date.now, maxLatencySamples = 200 } = {}
     embeddingLatency.reset();
     turnLatency.reset();
     summaryLatency.reset();
+    voiceAsrLatency.reset();
+    voiceTtsLatency.reset();
     state.model = {
       calls: 0,
       success: 0,
@@ -155,6 +159,23 @@ export function createMetrics({ clock = Date.now, maxLatencySamples = 200 } = {}
       failed: 0,
       skipped: 0,
       errorCodes: new Map()
+    };
+    state.voice = {
+      asr: {
+        calls: 0,
+        success: 0,
+        errors: 0,
+        errorCodes: new Map(),
+        byProvider: new Map()
+      },
+      tts: {
+        calls: 0,
+        success: 0,
+        errors: 0,
+        chars: 0,
+        errorCodes: new Map(),
+        byProvider: new Map()
+      }
     };
   }
 
@@ -291,6 +312,33 @@ export function createMetrics({ clock = Date.now, maxLatencySamples = 200 } = {}
       summaryLatency.record(latencyMs);
     },
 
+    recordVoiceAsr({ latencyMs, ok = true, provider, errorCode } = {}) {
+      state.voice.asr.calls++;
+      if (ok) state.voice.asr.success++;
+      else {
+        state.voice.asr.errors++;
+        if (typeof errorCode === 'string' ? errorCode.trim() : errorCode) {
+          incrementMap(state.voice.asr.errorCodes, errorCode);
+        }
+      }
+      incrementMap(state.voice.asr.byProvider, provider);
+      voiceAsrLatency.record(latencyMs);
+    },
+
+    recordVoiceTts({ latencyMs, ok = true, provider, chars = 0, errorCode } = {}) {
+      state.voice.tts.calls++;
+      if (ok) state.voice.tts.success++;
+      else {
+        state.voice.tts.errors++;
+        if (typeof errorCode === 'string' ? errorCode.trim() : errorCode) {
+          incrementMap(state.voice.tts.errorCodes, errorCode);
+        }
+      }
+      state.voice.tts.chars += nonNegativeInt(chars);
+      incrementMap(state.voice.tts.byProvider, provider);
+      voiceTtsLatency.record(latencyMs);
+    },
+
     snapshot() {
       const now = clock();
       const turns = state.agent.turns;
@@ -377,6 +425,25 @@ export function createMetrics({ clock = Date.now, maxLatencySamples = 200 } = {}
           successRate: ratio(state.memorySummary.success, state.memorySummary.attempts),
           errorCodes: mapToObject(state.memorySummary.errorCodes),
           latency: summaryLatency.snapshot()
+        },
+        voice: {
+          asr: {
+            calls: state.voice.asr.calls,
+            success: state.voice.asr.success,
+            errors: state.voice.asr.errors,
+            errorCodes: mapToObject(state.voice.asr.errorCodes),
+            byProvider: mapToObject(state.voice.asr.byProvider),
+            latency: voiceAsrLatency.snapshot()
+          },
+          tts: {
+            calls: state.voice.tts.calls,
+            success: state.voice.tts.success,
+            errors: state.voice.tts.errors,
+            chars: state.voice.tts.chars,
+            errorCodes: mapToObject(state.voice.tts.errorCodes),
+            byProvider: mapToObject(state.voice.tts.byProvider),
+            latency: voiceTtsLatency.snapshot()
+          }
         }
       };
     },

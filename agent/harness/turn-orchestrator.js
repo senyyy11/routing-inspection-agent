@@ -9,6 +9,7 @@ import { recentContext } from '../agent/memory/context.js';
 import { formatTurnChunk } from '../agent/memory/recall.js';
 import { createTaskMemoryRecord, mergeTaskReport } from '../agent/memory/task-memory.js';
 import { resolveLocation } from '../agent/semantic/location-resolver.js';
+import { matchPendingCardCommand } from '../agent/semantic/voice-terminology.js';
 import { adaptDeviceSnapshot, triValue, unavailableSnapshot } from '../agent/query/device-snapshot.js';
 
 const stages = {
@@ -166,6 +167,7 @@ export function createTurnOrchestrator({
       const lifetime = new Promise(resolve => { complete = resolve; });
       active.add(lifetime);
       let lockedDevice;
+      let lockedConfirmChat = false;
       try {
         const session = await loadSession(id);
         const baseDraft = structuredClone(draftToken(session));
@@ -208,25 +210,46 @@ export function createTurnOrchestrator({
         const draftBefore = structuredClone(session.taskDraft ?? session.draft ?? {});
         const replaySession = structuredClone(session);
         const previousPending = session.pending && structuredClone(session.pending);
-        if (action?.type === 'confirm') {
-          checkConfirmation(session, action);
-          if (!knownDevice(session.pending.deviceId) && action.choice !== 'dismiss') {
+        const userAction = action;
+        let matched = !signal?.aborted && !userAction && typeof text === 'string' && session.pending?.state === 'proposed'
+          ? matchPendingCardCommand(text, session.pending)
+          : null;
+        let confirmAction = userAction?.type === 'confirm'
+          ? userAction
+          : (matched?.kind === 'confirm' ? matched.action : null);
+        if (matched?.kind === 'confirm' && session.pending?.mayPreempt === true
+          && confirmAction.choice === 'interrupt'
+          && Array.isArray(session.pending.options)
+          && !session.pending.options.some(option => option?.choice === 'interrupt')
+          && session.pending.options.some(option => option?.choice === 'submit')) {
+          confirmAction = { ...confirmAction, choice: 'submit' };
+        }
+        let isConfirm = Boolean(confirmAction);
+        let clarifyPreempt = matched?.kind === 'clarify_preempt';
+        if (matched?.kind === 'confirm') {
+          if (confirmingChats.has(id)) throw problem(409, '上一条还在处理中。');
+          confirmingChats.add(id);
+          lockedConfirmChat = true;
+        }
+        if (confirmAction) {
+          checkConfirmation(session, confirmAction);
+          if (!knownDevice(session.pending.deviceId) && confirmAction.choice !== 'dismiss') {
             throw problem(409, '卡片所选设备已不在配置中，请重新选择。');
           }
-          if (session.pending.kind !== 'schedule' && !['dismiss', 'edit', 'refresh'].includes(action.choice)) {
+          if (session.pending.kind !== 'schedule' && !['dismiss', 'edit', 'refresh'].includes(confirmAction.choice)) {
             if (!deviceLock.tryAcquire(session.pending.deviceId)) {
               throw problem(409, '该设备正在处理另一条操作，请稍后重新确认。');
             }
             lockedDevice = session.pending.deviceId;
           }
         }
-        if (action?.type === 'abandon_operation' && (session.phase !== 'draft'
-          || session.pending?.state === 'proposed' || session.operation?.confirmationId !== action.id
+        if (userAction?.type === 'abandon_operation' && (session.phase !== 'draft'
+          || session.pending?.state === 'proposed' || session.operation?.confirmationId !== userAction.id
           || session.operation.abandoned || session.operation.draftVersion !== (session.draftVersion ?? 0)
           || !['cancel_not_confirmed', 'submit_failed', 'cancelling_previous', 'submitting_new'].includes(session.operation.state))) {
           throw problem(409, '本次操作已变化，请重新查看会话。');
         }
-        const conversational = !action || action.type === 'choose_interpretation';
+        const conversational = (!userAction && !matched) || userAction?.type === 'choose_interpretation';
         const rawHistory = conversational ? await store.history(id, 80) : [];
         let history = conversational && !contextAssembler ? recentContext(rawHistory) : [];
         let chatSummary = '';
@@ -234,10 +257,24 @@ export function createTurnOrchestrator({
         let recalledChunks = [];
         let recentMessagesForSummary = rawHistory;
         const turnCatalog = await loadCatalog();
-        const confirmTurn = confirming ? { text, turnId, action, uiScopeArea, userMessageId: null } : null;
+        if (signal?.aborted) {
+          if (lockedDevice) {
+            deviceLock.release(lockedDevice);
+            lockedDevice = null;
+          }
+          if (lockedConfirmChat) {
+            confirmingChats.delete(id);
+            lockedConfirmChat = false;
+          }
+          confirmAction = null;
+          isConfirm = false;
+          clarifyPreempt = false;
+          matched = null;
+        }
+        const confirmTurn = isConfirm ? { text, turnId, action: userAction, uiScopeArea, userMessageId: null } : null;
         let userMessageId = null;
-        if (!confirming) {
-          const started = await store.beginTurn(id, text, turnId, action, uiScopeArea);
+        if (!isConfirm) {
+          const started = await store.beginTurn(id, text, turnId, userAction, uiScopeArea);
           if (started.existing) return replay(started.existing);
           userMessageId = started.userMessageId;
         }
@@ -245,7 +282,7 @@ export function createTurnOrchestrator({
         session.title ??= text.slice(0, 28);
         const evidence = [];
         const trace = (event, detail) => evidence.push({ event, detail });
-        if (conversational && contextAssembler) {
+        if (!signal?.aborted && conversational && contextAssembler) {
           const assembled = await contextAssembler.assemble({
             chatId: id,
             text,
@@ -262,7 +299,7 @@ export function createTurnOrchestrator({
           recentMessagesForSummary = assembled.history.length ? rawHistory.slice(-assembled.history.length) : [];
           trace('memory_context', assembled.stats);
         }
-        emitStage(action ? '正在处理所选操作' : '正在理解你的请求');
+        if (!clarifyPreempt && !signal?.aborted) emitStage(confirmAction ? '正在处理所选操作' : '正在理解你的请求');
         const request = async (deviceId, name, data) => {
           if (!knownDevice(deviceId)) throw problem(400, '请选择已配置设备。');
           emitStage(stages[name]);
@@ -290,9 +327,12 @@ export function createTurnOrchestrator({
         }, store, deviceId);
         let reply;
         try {
-          if (action?.type === 'confirm' && session.pending?.kind === 'schedule') {
-            const pending = checkConfirmation(session, action);
-            const activate = action.choice === 'activate_schedule';
+          if (signal?.aborted) {
+            throw signal.reason ?? Object.assign(new Error('请求已取消。'), { code: 'REQUEST_CANCELLED' });
+          }
+          if (confirmAction && session.pending?.kind === 'schedule') {
+            const pending = checkConfirmation(session, confirmAction);
+            const activate = confirmAction.choice === 'activate_schedule';
             const checked = activate ? schedules.recheck(pending.schedule, turnCatalog) : {};
             const apply = activate && !checked.error && !checked.refresh ? db => schedules.activate(db, pending.schedule) : undefined;
             const claimed = { ...pending, state: apply ? 'confirmed' : 'rejected' };
@@ -321,12 +361,14 @@ export function createTurnOrchestrator({
                 scheduleDraftVersion: pending.scheduleDraftVersion
               }
             } : { text: checked.error ?? (apply ? '已确认定时规则，可在定时任务页查看。' : '已取消本次定时规则提议。') };
-          } else if (action?.type === 'confirm') {
-            reply = await executeConfirmation(session, action, toolsFor(session.pending.deviceId), store, turnCatalog, confirmTurn);
+          } else if (confirmAction) {
+            reply = await executeConfirmation(session, confirmAction, toolsFor(session.pending.deviceId), store, turnCatalog, confirmTurn);
             userMessageId = confirmTurn.userMessageId;
-          } else if (action?.type === 'abandon_operation') {
+          } else if (userAction?.type === 'abandon_operation') {
             session.operation.abandoned = true;
             reply = { text: '已放弃本次下发，草稿已保留。' };
+          } else if (clarifyPreempt) {
+            reply = { text: matched.reply, readonly: true };
           } else {
             reply = await abortable(() => runTurn({
               session, text, history, input, signal, catalog: turnCatalog, messageId: userMessageId, uiScopeArea: uiScopeArea ?? undefined, trace,
@@ -421,21 +463,25 @@ export function createTurnOrchestrator({
             if (signal?.aborted) throw signal.reason;
           }
         } catch (error) {
-          if (error.status === 409) throw error;
-          console.error('Conversation turn failed:', id, error.code ?? error.name);
+          if (error?.status === 409) throw error;
+          if (signal?.aborted) {
+            clarifyPreempt = false;
+            matched = null;
+          }
+          console.error('Conversation turn failed:', id, error?.code ?? error?.name);
           reply = {
             requestFailed: signal?.reason?.code !== 'REQUEST_CANCELLED',
             requestCancelled: signal?.reason?.code === 'REQUEST_CANCELLED',
-            readonly: !confirming,
-            text: signal?.aborted ? signal.reason.message : session.phase === 'dispatch_unknown'
+            readonly: !isConfirm,
+            text: signal?.aborted ? (signal.reason?.message ?? error?.message ?? '请求已取消。') : session.phase === 'dispatch_unknown'
               ? '下发未取得明确回执，任务状态未知，请先核实设备记录。'
               : isDeviceError(error) ? error.message : '本轮处理失败，请查看会话记录后重试。'
           };
         }
-        if (confirming && !userMessageId) {
+        if (isConfirm && !userMessageId) {
           userMessageId = confirmTurn?.userMessageId ?? null;
           if (!userMessageId) {
-            const started = await store.beginTurn(id, text, turnId, action, uiScopeArea);
+            const started = await store.beginTurn(id, text, turnId, userAction, uiScopeArea);
             if (started.existing) return replay(started.existing);
             userMessageId = started.userMessageId;
           }
@@ -444,7 +490,7 @@ export function createTurnOrchestrator({
         if (Array.isArray(message.thinkingSteps) && message.thinkingSteps.length === 0) {
           delete message.thinkingSteps;
         }
-        if (!confirming && !readonly) {
+        if (!isConfirm && !readonly) {
           const current = await loadSession(id);
           if (!isDeepStrictEqual(baseDraft, draftToken(current))) {
             proposal = null;
@@ -472,18 +518,18 @@ export function createTurnOrchestrator({
         const fallbackReason = fallback?.reason ?? message.fallback_reason ?? null;
         const retried = evidence.some(item => item.event === 'model_retry');
         message.debug = {
-          intent: debugRoute?.intent ?? action?.type ?? 'unknown',
-          source: debugRoute?.source ?? (action ? 'structured_action' : 'model'),
+          intent: debugRoute?.intent ?? (clarifyPreempt ? 'clarify_preempt' : confirmAction?.type ?? userAction?.type ?? 'unknown'),
+          source: debugRoute?.source ?? (userAction ? 'structured_action' : matched ? 'voice_card_command' : 'model'),
           fallback_reason: fallbackReason,
           retried,
           model_id: evidence.findLast(item => item.event === 'model_metadata')?.detail.modelId ?? null
         };
         let assistantMessageId;
         try {
-          assistantMessageId = await store.commitReply(session, message, turnId, action?.type === 'confirm' ? action.id : null,
-            action?.type === 'replace_location' && message.card ? action.id : null, {
+          assistantMessageId = await store.commitReply(session, message, turnId, confirmAction ? confirmAction.id : null,
+            userAction?.type === 'replace_location' && message.card ? userAction.id : null, {
               readonly,
-              ...(!confirming && !readonly && { baseDraft }),
+              ...(!isConfirm && !readonly && { baseDraft }),
               supersededId: previousPending?.state === 'proposed' && !proposal
                 && (session.pending?.id !== previousPending.id || session.pending?.state !== 'proposed') ? previousPending.id : null
             });
@@ -541,20 +587,21 @@ export function createTurnOrchestrator({
         };
         void Promise.resolve().then(() => queryLog({
           event: 'inspection_turn', chatId: id, turnId, deviceId: session.deviceId,
-          userMessageId, assistantMessageId, text, action, evidence, reply: message.text,
+          userMessageId, assistantMessageId, text, action: confirmAction ?? userAction, evidence, reply: message.text,
           replaySession: slimReplaySession, replayCatalog: turnCatalog,
           cardEvents: [
-            ...(previousPending?.state === 'proposed' && !confirming
+            ...(previousPending?.state === 'proposed' && !isConfirm
               && (session.pending?.id !== previousPending.id || session.pending?.state === 'superseded')
               ? [{ card_id: previousPending.id, event: 'superseded' }] : []),
             ...(message.card ? [{ card_id: message.card.id, event: 'created' }] : []),
-            ...(confirming ? [{ card_id: action.id, event: ['dismiss', 'edit'].includes(action.choice) ? 'rejected' : 'confirmed' }] : [])
+            ...(isConfirm ? [{ card_id: confirmAction.id, event: ['dismiss', 'edit'].includes(confirmAction.choice) ? 'rejected' : 'confirmed' }] : [])
           ],
           modelId: evidence.findLast(item => item.event === 'model_metadata')?.detail.modelId ?? null
         })).catch(() => console.error('Inspection turn log failed'));
         return { session: await loadSession(id), reply: message, userMessageId, assistantMessageId };
       } finally {
         if (lockedDevice) deviceLock.release(lockedDevice);
+        if (lockedConfirmChat) confirmingChats.delete(id);
         busy.delete(id);
         active.delete(lifetime);
         complete();

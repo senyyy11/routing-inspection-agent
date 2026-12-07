@@ -16,17 +16,19 @@ function withRoutePreview(proposal, prepared) {
   const { startAt, ...command } = prepared.command;
   const { timing, ...params } = prepared.draft;
   const { locations, groups, pointStates, routeDiff } = prepared;
+  const global_detections = prepared.global_detections ?? command.global_detections ?? [];
+  const globalDetectionLabels = prepared.globalDetectionLabels ?? [];
   const notices = [...prepared.notices];
   const daily = Boolean(proposal.config?.is_daily);
   if (daily) notices.push({ code: 'DAILY_STATIC_ROUTE',
     text: '每日任务将在规则生效时一次性下发至设备，后续由设备每日自动执行，不再每日重算点位路线。' });
   return { ...proposal,
-    config: { ...proposal.config, params, command, routeSnapshot: {
+    config: { ...proposal.config, params, command: { ...command, global_detections }, routeSnapshot: {
       route: params.route, resolved_points: command.points.map(point => point.pointId), groups,
       notices: prepared.notices.map(item => item.code), names: locations.map(p => ({ id: p.point_id, name: p.name })),
       route_snapshot_hash: routeHash(commandKey(command, 'immediate'), pointStates), expanded_at: new Date().toISOString()
     } },
-    details: { ...proposal.details, points: locations.map(point => point.name), locations, groups, notices, routeDiff,
+    details: { ...proposal.details, points: locations.map(point => point.name), locations, global_detections, globalDetectionLabels, groups, notices, routeDiff,
       fixedRoute: params.routeState?.origin === 'edited',
       dynamicRoute: !daily && params.routeState?.origin !== 'edited' && params.route.selectors.some(selector => selector.mode !== 'explicit'), count: command.count, priority: command.priority,
       priority_source: params.priority_source }
@@ -67,16 +69,21 @@ export function scheduleService(store, defaultCatalog, enabled, siteTimeZone = '
     if (rule && !params.route && !params.points) params = { ...rule.config.params, ...params };
     else if (rule && params.priority == null) params = { ...params, priority: rule.config.command.priority,
       priority_source: rule.config.params?.priority_source ?? 'unknown' };
-    const fields = Object.fromEntries(['route', 'routeState', 'points', 'area', 'detection', 'count', 'priority', 'priority_source', 'routeBindings', 'routeScopeArea']
-      .filter(key => Object.hasOwn(params, key)).map(key => [key, params[key]]));
+    const fields = Object.fromEntries([
+      'route', 'routeState', 'points', 'area', 'detection', 'detections', 'global_detections', 'point_assignments', 'disable_fire', 'taskDetections', 'defaultNotices',
+      'count', 'priority', 'priority_source', 'routeBindings', 'routeScopeArea'
+    ].filter(key => Object.hasOwn(params, key)).map(key => [key, params[key]]));
     const prepared = prepareInspection({ ...fields, timing: 'immediate' }, catalog, deviceId, undefined, { displayScopeArea: uiScopeArea });
     let timing;
-    try { timing = validateRecurrence(recurrence); }
+    try { timing = validateRecurrence(recurrence, { defaultTimeZone: siteTimeZone }); }
     catch (error) {
       if (prepared.routeError) throw Object.assign(scheduleProblem(400, prepared.text), {
         routeError: prepared.routeError, candidateDraft: prepared.candidateDraft });
       const { timing: _, ...incompleteDraft } = prepared.draft ?? fields;
-      throw Object.assign(scheduleProblem(400, error.message), { incompleteDraft });
+      throw Object.assign(scheduleProblem(400, error.message), {
+        incompleteDraft,
+        ...(Array.isArray(error.missingFields) && { missingFields: error.missingFields })
+      });
     }
     if (!prepared.command) throw Object.assign(scheduleProblem(400, prepared.text), {
       routeError: prepared.routeError, candidateDraft: prepared.candidateDraft, ...(prepared.routeError ? {} : { incompleteDraft: fields })
@@ -91,7 +98,7 @@ export function scheduleService(store, defaultCatalog, enabled, siteTimeZone = '
       details: {
         device: catalog.devices.find(device => device.id === deviceId).name, recurrence: timing.label,
         startsOn: timing.startsOn, endsOn: timing.endsOn, isDaily,
-        previousPoints: rule?.config.command.points.map(point => pointLabel(catalog.points.find(item => item.id === point.pointId)?.name ?? '已移除点位'))
+        previousPoints: rule?.config.command.points.map(point => pointLabel(catalog.points.find(item => (item.point_id ?? item.id) === point.pointId)?.name ?? '已移除点位'))
       }
     }, prepared);
     if (isDaily) {
@@ -176,9 +183,16 @@ export function scheduleService(store, defaultCatalog, enabled, siteTimeZone = '
         s.device_task_id AS "taskId",s.config,s.state AS "ruleState",now() AS "updatedAt"
         FROM inspection_schedules s
         WHERE s.device_id=$1 AND s.is_daily AND s.device_task_id=ANY($2::text[])`, [deviceId, runIds]);
-      const summary = (config, command, names) => ({ route: config.params?.route,
+      const summary = (config, command, names) => ({
+        route: config.params?.route,
+        global_detections: command?.global_detections ?? [],
         prioritySnapshot: { priority: command?.priority, priority_source: config.params?.priority_source },
-        points: names?.map((point, index) => ({ name: point.name, detection: command?.points?.[index]?.detection })) });
+        points: names?.map((point, index) => ({
+          name: point.name,
+          detections: command?.points?.[index]?.detections ?? [],
+          detection: command?.points?.[index]?.detection
+        }))
+      });
       return [...rows.map(row => ({ ...row, schedule: true, summary: summary(row.config, row.command,
         row.route_snapshot?.points ?? row.config.routeSnapshot?.names) })),
       ...dailies.map(row => ({ ...row, platformRunId: row.deviceTaskId, command: row.config.command, status: 'dispatched',

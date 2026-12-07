@@ -104,34 +104,138 @@ test('embedding-client degrades cleanly when unconfigured, on timeout, abort, or
   assert.equal(snap.embedding.errorCodes.EMBEDDING_TIMEOUT, 1);
 });
 
+test('embedding-client automatically splits inputs into batches of at most 10, merges usage/order, and short-circuits on error', async () => {
+  const metrics = createMetrics();
+  const batchSizes = [];
+
+  const batchClient = createEmbeddingClient(
+    { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'text-embedding-v4', apiKey: 'sk-qwen', timeoutMs: 2000 },
+    {
+      metrics,
+      fetch: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        assert.ok(body.input.length <= 10, `batch exceeded 10 inputs: ${body.input.length}`);
+        batchSizes.push(body.input.length);
+        // Return reversed order within each batch to verify per-batch index sorting + cross-batch order preservation
+        const data = body.input.map((text, idx) => ({
+          index: idx,
+          embedding: [Number(text.replace('item-', '')), idx]
+        })).reverse();
+        return Response.json({
+          model: 'text-embedding-v4',
+          usage: { prompt_tokens: body.input.length * 2, total_tokens: body.input.length * 2 },
+          data
+        });
+      }
+    }
+  );
+  assert.equal(batchClient.maxBatchSize, 10);
+
+  // 25 inputs -> 3 batches (10, 10, 5)
+  const inputs25 = Array.from({ length: 25 }, (_, i) => `item-${i}`);
+  const res25 = await batchClient.embed(inputs25);
+  assert.equal(res25.ok, true);
+  assert.equal(res25.degraded, false);
+  assert.equal(res25.dims, 2);
+  assert.equal(res25.vectors.length, 25);
+  assert.deepEqual(batchSizes, [10, 10, 5]);
+  assert.deepEqual(res25.usage, { prompt_tokens: 50, total_tokens: 50 });
+  for (let i = 0; i < 25; i++) {
+    assert.equal(res25.vectors[i][0], i);
+  }
+
+  // Real intentSeeds corpus (67 items) -> every batch strictly <= 10
+  const seedBatchSizes = [];
+  const seedClient = createEmbeddingClient(
+    { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'text-embedding-v4', timeoutMs: 2000 },
+    {
+      fetch: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        assert.ok(body.input.length <= 10);
+        seedBatchSizes.push(body.input.length);
+        return Response.json({
+          data: body.input.map((_, idx) => ({ index: idx, embedding: [1, 0, 0] }))
+        });
+      }
+    }
+  );
+  const seedRes = await seedClient.embed(intentSeeds.map(s => s.text));
+  assert.equal(seedRes.ok, true);
+  assert.equal(seedRes.vectors.length, intentSeeds.length);
+  assert.equal(seedBatchSizes.length, Math.ceil(intentSeeds.length / 10));
+  assert.ok(seedBatchSizes.every(n => n >= 1 && n <= 10));
+
+  // Cross-batch dimension mismatch -> fails cleanly and stops further batches
+  let dimBatchCalls = 0;
+  const mismatchClient = createEmbeddingClient(
+    { baseUrl: 'https://embed.example.com/v1', model: 'm1', timeoutMs: 2000 },
+    {
+      fetch: async (_url, init) => {
+        dimBatchCalls++;
+        const body = JSON.parse(init.body);
+        const dims = dimBatchCalls === 1 ? 3 : 4;
+        return Response.json({
+          data: body.input.map((_, idx) => ({ index: idx, embedding: Array(dims).fill(1) }))
+        });
+      }
+    }
+  );
+  const mismatchRes = await mismatchClient.embed(inputs25);
+  assert.equal(mismatchRes.ok, false);
+  assert.equal(mismatchRes.degraded, true);
+  assert.equal(mismatchRes.reason, 'inconsistent_dims');
+  assert.equal(dimBatchCalls, 2);
+
+  // Mid-batch HTTP error -> short-circuits and does not send remaining batches
+  let errBatchCalls = 0;
+  const failSecondBatch = createEmbeddingClient(
+    { baseUrl: 'https://embed.example.com/v1', model: 'm1', timeoutMs: 2000 },
+    {
+      metrics,
+      fetch: async (_url, init) => {
+        errBatchCalls++;
+        if (errBatchCalls === 2) return new Response('bad request', { status: 400 });
+        const body = JSON.parse(init.body);
+        return Response.json({
+          data: body.input.map((_, idx) => ({ index: idx, embedding: [1, 0] }))
+        });
+      }
+    }
+  );
+  const midFailRes = await failSecondBatch.embed(inputs25);
+  assert.equal(midFailRes.ok, false);
+  assert.equal(midFailRes.degraded, true);
+  assert.equal(midFailRes.reason, 'http_400');
+  assert.equal(midFailRes.status, 400);
+  assert.equal(errBatchCalls, 2);
+
+  const snap = metrics.snapshot();
+  assert.equal(snap.embedding.calls, 2);
+  assert.equal(snap.embedding.success, 1);
+  assert.equal(snap.embedding.errors, 1);
+  assert.equal(snap.embedding.usage.totalTokens, 50);
+});
+
 test('lexical-fallback matches colloquial points, detections, pinyin, and handles negation', () => {
   const pointDocs = buildPointDocs(catalog.points);
 
   const coffeeHits = scoreLexical('喝咖啡那块', pointDocs);
-  assert.equal(coffeeHits[0].id, 'p1');
+  assert.equal(coffeeHits[0].id, '1-3');
   assert.ok(coffeeHits[0].score >= 0.55 && coffeeHits[0].score <= 1, `unexpected coffee score: ${coffeeHits[0].score}`);
 
-  const parkHits = scoreLexical('放车的地方', pointDocs);
-  assert.equal(parkHits[0].id, 'p7');
-  assert.ok(parkHits[0].score >= 0.55 && parkHits[0].score <= 1, `unexpected parking score: ${parkHits[0].score}`);
+  const corridorHits = scoreLexical('篮球场喷泉过道', pointDocs);
+  assert.equal(corridorHits[0].id, '2-3');
+  assert.ok(corridorHits[0].score >= 0.55 && corridorHits[0].score <= 1, `unexpected corridor score: ${corridorHits[0].score}`);
 
   const pinyinHits = scoreLexical('kafeidian', pointDocs);
-  assert.equal(pinyinHits[0].id, 'p1');
+  assert.equal(pinyinHits[0].id, '1-3');
   assert.ok(pinyinHits[0].score >= 0.55);
-
-  const smokeHits = scoreLexical('闻到烧焦味是不是冒烟了', detectionSeeds);
-  assert.equal(smokeHits[0].doc.code, 'smoke');
-  assert.ok(smokeHits[0].score >= 0.55);
-
-  const crowdHits = scoreLexical('广场那边有没有人聚在一起', detectionSeeds);
-  assert.equal(crowdHits[0].doc.code, 'crowd');
-  assert.ok(crowdHits[0].score >= 0.55);
 
   const leavesHits = scoreLexical('门口堆了不少树叶', detectionSeeds);
   assert.equal(leavesHits[0].doc.code, 'leaves');
   assert.ok(leavesHits[0].score >= 0.55);
 
-  const fireHits = scoreLexical('看看仓库有没有明火和火苗', detectionSeeds);
+  const fireHits = scoreLexical('看看有没有明火和火苗', detectionSeeds);
   assert.equal(fireHits[0].doc.code, 'fire');
   assert.ok(fireHits[0].score >= 0.55);
 
@@ -139,9 +243,9 @@ test('lexical-fallback matches colloquial points, detections, pinyin, and handle
   assert.equal(windowHits[0].doc.code, 'window');
   assert.ok(windowHits[0].score >= 0.55);
 
-  const parkingDetHits = scoreLexical('看看还有没有空位停满没', detectionSeeds);
-  assert.equal(parkingDetHits[0].doc.code, 'parking');
-  assert.equal(parkingDetHits[0].doc.supported, false);
+  const illegalParkingHits = scoreLexical('看看有没有车辆违停乱停车', detectionSeeds);
+  assert.equal(illegalParkingHits[0].doc.code, 'illegal_parking');
+  assert.equal(illegalParkingHits[0].doc.supported, false);
 
   // Negation: "不要取消，只查进度" must NOT emit positive syn_cancel and must rank query above cancel
   const negSyns = extractSynonyms('不要取消，只查进度');
@@ -323,9 +427,9 @@ test('intent-seeds covers >= 8 seeds per intent and matcher runs both lexical de
     assert.ok((counts.get(intent) ?? 0) >= 8, `expected >= 8 seeds for ${intent}, got ${counts.get(intent) ?? 0}`);
   }
   assert.ok(intentSeeds.some(s => s.isCounterExample && s.intent === 'query'));
-  assert.equal(detectionSeeds.filter(d => d.supported).length, 5);
-  assert.equal(detectionSeeds.some(d => d.code === 'parking' && !d.supported), true);
-  assert.ok(routeGroupSeeds.length >= 4);
+  assert.equal(detectionSeeds.filter(d => d.supported).length, 3);
+  assert.equal(detectionSeeds.some(d => d.code === 'illegal_parking' && !d.supported), true);
+  assert.ok(routeGroupSeeds.length >= 7);
 
   // 1. Degraded (lexical-only) matcher
   const metrics = createMetrics();
@@ -336,20 +440,20 @@ test('intent-seeds covers >= 8 seeds per intent and matcher runs both lexical de
   });
 
   const turn1 = await lexicalMatcher.matchTurn({
-    text: '现在去喝咖啡那块看看窗户关没关',
+    text: '现在去105号楼南侧西看看窗户关没关',
     catalog,
     deviceId: 'dog-001',
-    uiScopeArea: '东区'
+    uiScopeArea: '105号楼'
   });
   assert.equal(turn1.degraded, true);
   assert.equal(turn1.degradeReason, 'unconfigured');
   assert.equal(typeof turn1.latencyMs, 'number');
   assert.equal(turn1.intents[0].intent, 'create');
-  assert.equal(turn1.points[0].point_id, 'p1');
+  assert.equal(turn1.points[0].point_id, '1-1');
   assert.equal(turn1.points[0].match_by, 'semantic_lexical');
   assert.equal(turn1.detections[0].code, 'window');
-  assert.ok(turn1.anchorTerms.includes('转角咖啡'));
-  assert.ok(turn1.anchorTerms.includes('咖啡店'));
+  assert.ok(turn1.anchorTerms.includes('105号楼南侧西'));
+  assert.ok(turn1.anchorTerms.includes('105号楼'));
 
   const negTurn = await lexicalMatcher.matchTurn({
     text: '不要取消，只查进度',
@@ -373,10 +477,10 @@ test('intent-seeds covers >= 8 seeds per intent and matcher runs both lexical de
   });
   assert.equal(negCreateScheduleListTurn.intents[0].intent, 'query');
 
-  const matchPts = await lexicalMatcher.matchPoints('放车的地方', catalog.points, { deviceId: 'dog-001', minScore: 0.5 });
+  const matchPts = await lexicalMatcher.matchPoints('喷泉过道', catalog.points, { deviceId: 'dog-001', minScore: 0.5 });
   assert.equal(matchPts.degraded, true);
-  assert.equal(matchPts.candidates[0].point_id, 'p7');
-  assert.equal(matchPts.candidates[0].name, '停车区');
+  assert.equal(matchPts.candidates[0].point_id, '2-3');
+  assert.equal(matchPts.candidates[0].name, '篮球场过道');
 
   const snap = metrics.snapshot();
   assert.ok(snap.semantic.total >= 5);
@@ -387,11 +491,11 @@ test('intent-seeds covers >= 8 seeds per intent and matcher runs both lexical de
   let queryEmbedCount = 0;
   const hashVector = text => {
     const v = new Float32Array(6);
-    if (/咖啡|美式|window|窗/.test(text)) v[0] += 1;
-    if (/停车|放车|车位|空位/.test(text)) v[1] += 1;
-    if (/烟雾|冒烟|烧焦|连廊/.test(text)) v[2] += 1;
-    if (/火情|起火|明火|仓库/.test(text)) v[3] += 1;
-    if (/聚集|人群|广场/.test(text)) v[4] += 1;
+    if (/105号楼南侧西|window|窗/.test(text)) v[0] += 1;
+    if (/违停|乱停车|illegal_parking/.test(text)) v[1] += 1;
+    if (/国旗杆|旗杆|喷泉|落叶|leaves/.test(text)) v[2] += 1;
+    if (/火情|起火|明火|咖啡厅/.test(text)) v[3] += 1;
+    if (/篮球场过道|过道/.test(text)) v[4] += 1;
     if (/不要取消|只查|进度|状态|电量/.test(text)) v[5] += 1;
     if (v.every(x => x === 0)) v[0] = 0.01;
     return v;
@@ -409,14 +513,14 @@ test('intent-seeds covers >= 8 seeds per intent and matcher runs both lexical de
     config: { minScore: 0.5, topK: 4, alpha: 0.7 }
   });
   const hybridTurn = await hybridMatcher.matchTurn({
-    text: '连廊那边是不是冒烟了',
+    text: '国旗杆那边是不是落叶很多',
     catalog,
     deviceId: 'dog-001'
   });
   assert.equal(hybridTurn.degraded, false);
-  assert.equal(hybridTurn.points[0].point_id, 'p5');
+  assert.equal(hybridTurn.points[0].point_id, '3-3');
   assert.equal(hybridTurn.points[0].match_by, 'semantic_vector');
-  assert.equal(hybridTurn.detections[0].code, 'smoke');
+  assert.equal(hybridTurn.detections[0].code, 'leaves');
   assert.equal(queryEmbedCount, 1, 'matchTurn should embed the user query once and share across all corpora');
 });
 

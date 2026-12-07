@@ -19,7 +19,7 @@ export function turnInput(body) {
       const idValid = id => typeof id === 'string' && /^[a-f0-9-]{36}$/i.test(id);
       if (!(draft_id === null || idValid(draft_id))) break;
       if (action.type === 'fallback_choice' && (!idValid(fallback_id)
-        || !['update', 'query', 'new', 'task', 'route', 'execute_at', 'target_device', 'priority'].includes(value))) break;
+        || !['update', 'query', 'new', 'task', 'route', 'task_detections', 'execute_at', 'target_device', 'priority'].includes(value))) break;
       const fields = { type: action.type, draft_id,
         ...(action.type === 'fallback_choice' && { fallback_id, value }) };
       return { action: fields, input: { ...fields, intent: action.type },
@@ -37,15 +37,27 @@ export function turnInput(body) {
       return { action: { type: action.type }, text: '查看设备状态', input: { intent: 'device_status' } };
     case 'default_route':
     case 'draft_slot': {
-      const { draft_id, target_device, slot, value } = action;
+      const { draft_id, target_device, slot, value, route_id, route_name } = action;
       if (!(draft_id === null || typeof draft_id === 'string' && /^[a-f0-9-]{36}$/i.test(draft_id))
         || !(target_device === null || typeof target_device === 'string' && target_device.length > 0 && target_device.length <= 100)) break;
-      if (action.type === 'draft_slot' && (!draft_id || !['target_device', 'skill', 'route', 'execute_at', 'priority'].includes(slot)
+      if (action.type === 'draft_slot' && (!draft_id || !['target_device', 'skill', 'route', 'task_detections', 'execute_at', 'priority'].includes(slot)
         || value === undefined || JSON.stringify(value).length > 10000)) break;
-      const fields = { type: action.type, draft_id, target_device, ...(action.type === 'draft_slot' && { slot, value }) };
-      return { action: fields, text: action.type === 'default_route' ? '使用默认巡检路线' : '补充任务草稿',
+      if (action.type === 'default_route'
+        && ((route_id !== undefined && (typeof route_id !== 'string' || !route_id.trim() || route_id.length > 100))
+          || (route_name !== undefined && (typeof route_name !== 'string' || !route_name.trim() || route_name.length > 100)))) break;
+      const routeId = typeof route_id === 'string' ? route_id.trim() : undefined;
+      const routeName = typeof route_name === 'string' ? route_name.trim() : undefined;
+      const fields = {
+        type: action.type,
+        draft_id,
+        target_device,
+        ...(action.type === 'draft_slot' && { slot, value }),
+        ...(action.type === 'default_route' && routeId && { route_id: routeId }),
+        ...(action.type === 'default_route' && routeName && { route_name: routeName })
+      };
+      return { action: fields, text: action.type === 'default_route' ? (routeName ? `使用${routeName}` : '使用默认巡检路线') : '补充任务草稿',
         input: action.type === 'default_route'
-          ? { intent: 'create', route: { selectors: [{ mode: 'default_route' }] }, timing: 'immediate',
+          ? { intent: 'create', route: { selectors: [{ mode: 'default_route', ...(routeId && { route_id: routeId }), ...(routeName && { route_name: routeName }) }] }, timing: 'immediate',
             ...(target_device && { target_device: { id: target_device } }) }
           : { intent: 'draft_slot', draft_id, target_device, slot, value } };
     }

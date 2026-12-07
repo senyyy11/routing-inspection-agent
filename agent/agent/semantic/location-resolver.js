@@ -10,30 +10,68 @@ export function locationThresholds(env = {}) {
 
 const defaults = locationThresholds();
 const cnDigits = { 零: '0', 一: '1', 二: '2', 两: '2', 三: '3', 四: '4', 五: '5', 六: '6', 七: '7', 八: '8', 九: '9' };
-const normalizeNumbers = value => value.replace(/([零一二两三四五六七八九])(?=号点?)/g, (_, ch) => cnDigits[ch] ?? ch);
+const normalizeNumbers = value => value
+  .replace(/([一二两三四五六七八九])百零([一二两三四五六七八九])/g, (_, a, b) => `${cnDigits[a]}0${cnDigits[b]}`)
+  .replace(/([零一二两三四五六七八九]{2,3})(?=号)/g, match => [...match].map(ch => cnDigits[ch] ?? ch).join(''))
+  .replace(/([零一二两三四五六七八九])(?=号点?)/g, (_, ch) => cnDigits[ch] ?? ch);
 const normalize = value => normalizeNumbers(value.normalize('NFKC').toLowerCase()).replace(/[^\p{L}\p{N}]/gu, '');
 const digitsOf = value => value.match(/\d+/g)?.join(',') ?? '';
 const synonymous = value => value.replace(/咖啡[厅馆店]/g, '咖啡').replace(/停车[场区]/g, '停车');
 const phonetic = value => normalize(pinyin(value, { toneType: 'none' }));
 const idOf = point => point.point_id ?? point.id;
-const regionOf = point => point.region ?? point.area;
+
+export function regionsOf(point) {
+  if (!point) return [];
+  if (Array.isArray(point.regions) && point.regions.length) {
+    return [...new Set(point.regions.filter(r => typeof r === 'string' && r.trim()).map(r => r.trim()))];
+  }
+  const single = point.region ?? point.area;
+  return typeof single === 'string' && single.trim() ? [single.trim()] : [];
+}
+
+export function capabilitiesOf(point) {
+  if (!point) return [];
+  if (Array.isArray(point.capabilities)) {
+    return [...new Set(point.capabilities.filter(c => typeof c === 'string' && c.trim()).map(c => c.trim()))];
+  }
+  if (typeof point.detection === 'string' && point.detection.trim()) {
+    return [point.detection.trim()];
+  }
+  return [];
+}
+
+const regionOf = point => point.region ?? point.area ?? regionsOf(point).join('、');
 
 export function availablePoints(points, { deviceId, region } = {}) {
-  return points.filter(point => point.status !== 'disabled' && (!region || regionOf(point) === region)
-    && (!deviceId || !point.available_on || point.available_on.includes(deviceId)));
+  return points.filter(point => point.status !== 'disabled'
+    && (!region || regionsOf(point).includes(region))
+    && (!deviceId || !point.available_on?.length || point.available_on.includes(deviceId)));
 }
 
 export function changedLocation(commandPoints, catalogPoints, deviceId) {
   const available = new Map(availablePoints(catalogPoints, { deviceId }).map(point => [idOf(point), point]));
   return commandPoints.find(item => {
     const point = available.get(item.pointId);
-    return !point || point.lat !== item.lat || point.lng !== item.lng || point.detection !== item.detection;
+    if (!point) return true;
+    const pointHasCoords = Number.isFinite(point.lat) && Number.isFinite(point.lng);
+    const itemHasCoords = Number.isFinite(item.lat) && Number.isFinite(item.lng);
+    if (pointHasCoords !== itemHasCoords) return true;
+    if (pointHasCoords && (point.lat !== item.lat || point.lng !== item.lng)) return true;
+    const caps = capabilitiesOf(point);
+    if (Array.isArray(item.detections)) {
+      return item.detections.some(det => !caps.includes(det));
+    }
+    if (typeof item.detection === 'string' && item.detection) {
+      return point.detection !== item.detection && !caps.includes(item.detection);
+    }
+    return false;
   });
 }
 
 function candidate(point, score, matchBy) {
+  const regions = regionsOf(point);
   return { point_id: idOf(point), name: point.name, number: point.number, region: regionOf(point),
-    type: point.type, score, match_by: matchBy };
+    regions, type: point.type, score, match_by: matchBy };
 }
 
 function editDistance(a, b) {
@@ -68,9 +106,10 @@ function rank(query, term, queryPinyin) {
 export function locationOptions(points, scope, { query = '', selected, matches = [], limit = 5 } = {}) {
   const q = synonymous(normalize(query));
   const preferred = new Map(matches.map(item => [item.point_id, item]));
+  const selectedRegions = selected?.regions ?? (selected?.region ? [selected.region] : []);
   const scored = availablePoints(points, scope).filter(point => idOf(point) !== selected?.point_id).map(point => ({
     item: preferred.get(idOf(point)) ?? candidate(point, 0, 'suggestion'),
-    priority: (selected?.region === regionOf(point) ? 2 : 0) + (selected?.type === point.type ? 2 : 0)
+    priority: (selectedRegions.some(r => regionsOf(point).includes(r)) ? 2 : 0) + (selected?.type === point.type ? 2 : 0)
       + (q && point.type && q.includes(synonymous(normalize(point.type))) ? 3 : 0)
   }));
   return scored.sort((a, b) => b.item.score - a.item.score || b.priority - a.priority)
@@ -81,12 +120,12 @@ export function resolveLocation(query, points, {
   deviceId, region, scope_area, includeUnavailable = false, thresholds = defaults, semanticCandidates = []
 } = {}) {
   if (scope_area) {
-    const insidePoints = points.filter(point => regionOf(point) === scope_area);
+    const insidePoints = points.filter(point => regionsOf(point).includes(scope_area));
     const insideIds = new Set(insidePoints.map(idOf));
     const insideSemantic = (semanticCandidates ?? []).filter(item => insideIds.has(item.point_id ?? item.id ?? item.refId));
     const inside = resolveLocation(query, insidePoints, { deviceId, includeUnavailable, thresholds, semanticCandidates: insideSemantic });
     if (inside.status !== 'not_found') return inside;
-    const outsidePoints = points.filter(point => regionOf(point) !== scope_area);
+    const outsidePoints = points.filter(point => !regionsOf(point).includes(scope_area));
     const outsideIds = new Set(outsidePoints.map(idOf));
     const outsideSemantic = (semanticCandidates ?? []).filter(item => outsideIds.has(item.point_id ?? item.id ?? item.refId));
     const outside = resolveLocation(query, outsidePoints, { deviceId, includeUnavailable, thresholds, semanticCandidates: outsideSemantic });

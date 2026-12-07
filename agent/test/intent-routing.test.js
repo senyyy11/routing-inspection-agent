@@ -39,7 +39,7 @@ test('typed task clarification saves known device and asks only for route', asyn
   assert.match(result.text, /一号狗/);
   assert.doesNotMatch(result.text, /查询|untrusted/);
   assert.equal(state.taskDraft.slots.target_device.value.id, 'dog-001');
-  assert.deepEqual(state.taskDraft.missing, ['route']);
+  assert.deepEqual(state.taskDraft.missing, ['route', 'task_detections']);
 });
 test('forced interpretation reuses original wording and user choice', async () => {
   let request;
@@ -65,8 +65,13 @@ test('partial schedule retains its target, fills route, and replaces a previous 
   assert.equal(state.taskDraft.kind,'schedule');
   assert.equal(state.scheduleDraft.deviceId,'dog-001');
   assert.match(reply.text,/路线/);
-  reply = await run({session:state,text:'默认路线',tools:{},history:[],input:{
-    intent:'draft_slot',draft_id:state.taskDraft.draft_id,target_device:'dog-001',slot:'route',value:{selectors:[{mode:'default_route'}]}
+  reply = await run({session:state,text:'默认路线1',tools:{},history:[],input:{
+    intent:'draft_slot',draft_id:state.taskDraft.draft_id,target_device:'dog-001',slot:'route',value:{selectors:[{mode:'default_route',route_id:'default_1'}]}
+  }});
+  assert.equal(state.taskDraft.status,'collecting');
+  assert.match(reply.text,/检测/);
+  reply = await run({session:state,text:'开关窗',tools:{},history:[],input:{
+    intent:'draft_slot',draft_id:state.taskDraft.draft_id,target_device:'dog-001',slot:'task_detections',value:['window']
   }});
   assert.equal(state.taskDraft.status,'collecting');
   assert.match(reply.text,/重复执行时间/);
