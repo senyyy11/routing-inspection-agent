@@ -7,6 +7,7 @@ import {
   parseDeviceQueryConfig,
   parseEmbeddingConfig,
   parseGatewayDevices,
+  parseHost,
   parseMemoryConfig,
   parseModelConfig,
   parseMqttConfig,
@@ -30,6 +31,7 @@ test('loadConfig returns all legacy and upgrade defaults with minimal env', () =
 
   assert.equal(cfg.demo, false);
   assert.equal(cfg.databaseUrl, minimalValidEnv.DATABASE_URL);
+  assert.equal(cfg.host, '127.0.0.1');
   assert.equal(cfg.port, 8080);
   assert.equal(cfg.siteTimeZone, 'Asia/Shanghai');
 
@@ -578,4 +580,13 @@ test('parseVoiceConfig rejects non-string voice integer env vars and split opena
   assert.equal(splitDisabled.enabled, false);
   assert.equal(splitDisabled.asr.enabled, false);
   assert.equal(splitDisabled.tts.enabled, false);
+});
+
+test('parseHost defaults to 127.0.0.1, accepts 0.0.0.0, and rejects whitespace', () => {
+  assert.equal(parseHost({}), '127.0.0.1');
+  assert.equal(parseHost({ HOST: '   ' }), '127.0.0.1');
+  assert.equal(parseHost({ HOST: '0.0.0.0' }), '0.0.0.0');
+  assert.equal(parseHost({ HOST: ' 0.0.0.0 ' }), '0.0.0.0');
+  assert.throws(() => parseHost({ HOST: '127.0.0.1 0.0.0.0' }), /HOST/);
+  assert.equal(loadConfig({ ...minimalValidEnv, HOST: '0.0.0.0' }).host, '0.0.0.0');
 });

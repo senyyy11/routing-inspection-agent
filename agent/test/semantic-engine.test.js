@@ -5,9 +5,9 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createEmbeddingClient } from '../llm/embedding-client.js';
 import { createPgVectorStore, migrateSemanticVectors } from '../backend/store/vector-store.js';
-import { extractSynonyms, scoreLexical } from '../agent/semantic/lexical-fallback.js';
+import { extractSynonyms, normalizeChineseNumbers, normalizeLexicalText, scoreLexical } from '../agent/semantic/lexical-fallback.js';
 import { contentHash, cosineSimilarity, createSemanticIndex } from '../agent/semantic/vector-store.js';
-import { buildPointDocs, detectionSeeds, intentSeeds, routeGroupSeeds } from '../agent/semantic/intent-seeds.js';
+import { buildDetectionDocs, buildPointDocs, buildRouteGroupDocs, intentSeeds } from '../agent/semantic/intent-seeds.js';
 import { createSemanticMatcher } from '../agent/semantic/matcher.js';
 import { createMetrics } from '../harness/metrics.js';
 import { catalog } from '../backend/catalog.js';
@@ -231,21 +231,29 @@ test('lexical-fallback matches colloquial points, detections, pinyin, and handle
   assert.equal(pinyinHits[0].id, '1-3');
   assert.ok(pinyinHits[0].score >= 0.55);
 
-  const leavesHits = scoreLexical('门口堆了不少树叶', detectionSeeds);
-  assert.equal(leavesHits[0].doc.code, 'leaves');
+  const detectionDocs = buildDetectionDocs(catalog);
+  const leavesHits = scoreLexical('门口堆了不少树叶', detectionDocs);
+  assert.equal(leavesHits[0].doc.metadata.code, 'leaves');
   assert.ok(leavesHits[0].score >= 0.55);
 
-  const fireHits = scoreLexical('看看有没有明火和火苗', detectionSeeds);
-  assert.equal(fireHits[0].doc.code, 'fire');
+  const fireHits = scoreLexical('看看有没有明火和火苗', detectionDocs);
+  assert.equal(fireHits[0].doc.metadata.code, 'fire');
   assert.ok(fireHits[0].score >= 0.55);
 
-  const windowHits = scoreLexical('窗户关严了没', detectionSeeds);
-  assert.equal(windowHits[0].doc.code, 'window');
+  const windowHits = scoreLexical('窗户关严了没', detectionDocs);
+  assert.equal(windowHits[0].doc.metadata.code, 'window');
   assert.ok(windowHits[0].score >= 0.55);
 
-  const illegalParkingHits = scoreLexical('看看有没有车辆违停乱停车', detectionSeeds);
-  assert.equal(illegalParkingHits[0].doc.code, 'illegal_parking');
-  assert.equal(illegalParkingHits[0].doc.supported, false);
+  const illegalParkingHits = scoreLexical('看看有没有车辆违停乱停车', detectionDocs);
+  assert.equal(illegalParkingHits[0].doc.metadata.code, 'illegal_parking');
+  assert.equal(illegalParkingHits[0].doc.metadata.supported, false);
+
+  // Chinese number normalization: two-digit, hundred-digit, 幺/〇, and non-digit protection
+  assert.equal(normalizeChineseNumbers('去十四号点位和二十三号点看看'), '去14号点位和23号点看看');
+  assert.equal(normalizeChineseNumbers('十号点、十一号点、二十号点、九十九号点'), '10号点、11号点、20号点、99号点');
+  assert.equal(normalizeChineseNumbers('幺零五号楼和幺〇六号楼，一百零五号楼，幺号点'), '105号楼和106号楼，105号楼，1号点');
+  assert.equal(normalizeChineseNumbers('十分满意、十全十美、一举两得'), '十分满意、十全十美、一举两得');
+  assert.equal(normalizeLexicalText('去幺零五号楼南侧西'), '去105号楼南侧西');
 
   // Negation: "不要取消，只查进度" must NOT emit positive syn_cancel and must rank query above cancel
   const negSyns = extractSynonyms('不要取消，只查进度');
@@ -292,9 +300,9 @@ test('semantic vector-store computes exact Float32Array cosine, incremental cont
 
   const embedCalls = [];
   const vectorTable = {
-    '转角咖啡 东区': [1, 0, 0],
-    '停车区 南区': [0, 1, 0],
-    '转角咖啡 东区 翻新': [0.9, 0.1, 0],
+    '咖啡厅 篮球场': [1, 0, 0],
+    '东门 园区东门': [0, 1, 0],
+    '咖啡厅 篮球场 翻新': [0.9, 0.1, 0],
     '喝杯美式那块': [1, 0, 0]
   };
   let failEmbed = false;
@@ -314,8 +322,8 @@ test('semantic vector-store computes exact Float32Array cosine, incremental cont
 
   const index = createSemanticIndex({ embeddingClient: fakeEmbedClient, persistence, model: 'embed-v1', alpha: 0.7 });
   const items = [
-    { id: 'p1', text: '转角咖啡 东区', terms: ['转角咖啡'] },
-    { id: 'p7', text: '停车区 南区', terms: ['停车区'] }
+    { id: '1-3', text: '咖啡厅 篮球场', terms: ['咖啡厅'] },
+    { id: '4-3', text: '东门 园区东门', terms: ['东门'] }
   ];
 
   // First sync embeds both items
@@ -333,13 +341,13 @@ test('semantic vector-store computes exact Float32Array cosine, incremental cont
 
   // Modify 1 item's text -> embeds ONLY that 1 item
   const updatedItems = [
-    { id: 'p1', text: '转角咖啡 东区 翻新', terms: ['转角咖啡'] },
-    { id: 'p7', text: '停车区 南区', terms: ['停车区'] }
+    { id: '1-3', text: '咖啡厅 篮球场 翻新', terms: ['咖啡厅'] },
+    { id: '4-3', text: '东门 园区东门', terms: ['东门'] }
   ];
   const sync3 = await index.syncCorpus('point', updatedItems);
   assert.equal(sync3.synced, 1);
   assert.equal(sync3.cached, 1);
-  assert.deepEqual(embedCalls[1], ['转角咖啡 东区 翻新']);
+  assert.deepEqual(embedCalls[1], ['咖啡厅 篮球场 翻新']);
 
   // Fresh index hydrates from persistence with 0 embed calls
   const indexRehydrated = createSemanticIndex({ embeddingClient: fakeEmbedClient, persistence, model: 'embed-v1', alpha: 0.7 });
@@ -348,21 +356,21 @@ test('semantic vector-store computes exact Float32Array cosine, incremental cont
   assert.equal(sync4.cached, 2);
   assert.equal(embedCalls.length, 2);
 
-  // Hybrid search: cosine = 1.0 (for '转角咖啡 东区' restored) -> verify exact alpha * cosine + (1 - alpha) * lexical
+  // Hybrid search: cosine = 1.0 (for '咖啡厅 篮球场' restored) -> verify exact alpha * cosine + (1 - alpha) * lexical
   await index.syncCorpus('point', items);
   const res = await index.search('point', '喝杯美式那块', { topK: 2, minScore: 0.5, alpha: 0.7 });
   assert.equal(res.degraded, false);
-  assert.equal(res.results[0].id, 'p1');
+  assert.equal(res.results[0].id, '1-3');
   assert.equal(res.results[0].cosineScore, 1);
   const expectedHybrid = Number((0.7 * 1 + 0.3 * res.results[0].lexicalScore).toFixed(4));
   assert.equal(res.results[0].score, expectedHybrid);
 
   // Embedding failure at query time -> automatic lexical degradation with degraded: true
   failEmbed = true;
-  const degradedRes = await index.search('point', '放车的地方', { topK: 2, minScore: 0.5 });
+  const degradedRes = await index.search('point', '东边门口', { topK: 2, minScore: 0.5 });
   assert.equal(degradedRes.degraded, true);
   assert.equal(degradedRes.degradeReason, 'timeout');
-  assert.equal(degradedRes.results[0].id, 'p7');
+  assert.equal(degradedRes.results[0].id, '4-3');
   assert.equal(degradedRes.results[0].cosineScore, null);
 });
 
@@ -427,9 +435,32 @@ test('intent-seeds covers >= 8 seeds per intent and matcher runs both lexical de
     assert.ok((counts.get(intent) ?? 0) >= 8, `expected >= 8 seeds for ${intent}, got ${counts.get(intent) ?? 0}`);
   }
   assert.ok(intentSeeds.some(s => s.isCounterExample && s.intent === 'query'));
-  assert.equal(detectionSeeds.filter(d => d.supported).length, 3);
-  assert.equal(detectionSeeds.some(d => d.code === 'illegal_parking' && !d.supported), true);
-  assert.ok(routeGroupSeeds.length >= 7);
+  const detectionDocs = buildDetectionDocs(catalog);
+  const routeGroupDocs = buildRouteGroupDocs(catalog);
+  assert.equal(detectionDocs.filter(d => d.metadata.supported).length, 3);
+  assert.equal(detectionDocs.some(d => d.metadata.code === 'illegal_parking' && !d.metadata.supported), true);
+  assert.ok(routeGroupDocs.length >= 9);
+
+  // Dynamic route_group & detection corpus reacts to custom catalog without hardcoded names
+  const customCatalog = {
+    devices: [{ id: 'dog-x', name: '测试狗' }],
+    detectionCatalog: {
+      thermal: { code: 'thermal', name: '红外测温', scope: 'point', enabled: true, defaultOn: false }
+    },
+    points: [
+      { point_id: 'c-1', name: '南湖凉亭', regions: ['南湖区'], capabilities: ['thermal'], status: 'enabled', available_on: [] }
+    ],
+    defaultRoutes: [
+      { id: 'r_custom', name: '环湖默认路线', aliases: ['环湖线'], points: ['c-1'] }
+    ]
+  };
+  const customMatcher = createSemanticMatcher({
+    embeddingClient: createEmbeddingClient({ baseUrl: '', model: '' }),
+    config: { minScore: 0.45, topK: 4 }
+  });
+  const customTurn = await customMatcher.matchTurn({ text: '走环湖默认路线去南湖区做红外测温', catalog: customCatalog, deviceId: 'dog-x' });
+  assert.equal(customTurn.detections[0].code, 'thermal');
+  assert.ok(customTurn.routeGroups.some(g => g.name === '环湖默认路线' || g.name === '南湖区'));
 
   // 1. Degraded (lexical-only) matcher
   const metrics = createMetrics();

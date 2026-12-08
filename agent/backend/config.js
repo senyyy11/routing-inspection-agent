@@ -92,6 +92,15 @@ export function parsePort(env = {}) {
   return parseIntEnv(env, 'PORT', 8080, 0, 65535);
 }
 
+export function parseHost(env = {}) {
+  const raw = readRawString(env, 'HOST').trim();
+  if (!raw) return '127.0.0.1';
+  if (/\s/.test(raw)) {
+    throw new Error('HOST 不能包含空白字符。');
+  }
+  return raw;
+}
+
 export function parseDatabaseUrl(env = {}) {
   const raw = readRawString(env, 'DATABASE_URL').trim();
   if (!raw) throw new Error('请设置 DATABASE_URL，指向本应用使用的 PostgreSQL 数据库。');
@@ -431,6 +440,7 @@ export function parseVoiceConfig(env = {}) {
 export function loadConfig(env = process.env, { demo = false } = {}) {
   const source = env ?? {};
   const databaseUrl = parseDatabaseUrl(source);
+  const host = parseHost(source);
   const port = parsePort(source);
   const model = parseModelConfig(source);
   const mqtt = parseMqttConfig(source, { demo });
@@ -451,6 +461,7 @@ export function loadConfig(env = process.env, { demo = false } = {}) {
   return {
     demo: Boolean(demo),
     databaseUrl,
+    host,
     port,
     siteTimeZone,
     model,

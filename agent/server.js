@@ -135,9 +135,9 @@ export async function start(env = process.env, { demo = false } = {}) {
     }, schedules, { metrics, devRebuildUi: config.ui.devRebuild, voice: voiceService });
     await new Promise((resolve, reject) => {
       server.once('error', reject);
-      server.listen(config.port, '127.0.0.1', resolve);
+      server.listen(config.port, config.host, resolve);
     });
-    console.log(`Web http://127.0.0.1:${server.address().port}`);
+    console.log(`Web http://${config.host}:${server.address().port}`);
     async function close() {
       server.closeTaskStreams();
       await new Promise(resolve => server.close(resolve));

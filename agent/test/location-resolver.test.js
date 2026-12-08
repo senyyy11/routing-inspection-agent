@@ -35,3 +35,25 @@ test('an exact disabled point is not silently redirected to a similar enabled po
   assert.equal(result.status, 'not_found');
   assert.deepEqual(result.candidates.map(item => item.point_id), ['9-1']);
 });
+
+test('Chinese two-digit numbers, hundred-digit numbers, and 幺/〇 variants resolve accurately', () => {
+  const customPoints = [
+    ...catalog.points,
+    { id: 'p10', point_id: 'p10', number: '10号点', name: '10号点', aliases: ['10号点位'], regions: ['东门'], region: '东门', area: '东门', status: 'enabled', available_on: [] },
+    { id: 'p14', point_id: 'p14', number: '14号点', name: '14号点', aliases: ['14号点位'], regions: ['东门'], region: '东门', area: '东门', status: 'enabled', available_on: [] },
+    { id: 'p23', point_id: 'p23', number: '23号点', name: '23号点', aliases: ['23号点位'], regions: ['东门'], region: '东门', area: '东门', status: 'enabled', available_on: [] }
+  ];
+  for (const [query, expectedId] of [
+    ['十号点', 'p10'],
+    ['十四号点位', 'p14'],
+    ['二十三号点', 'p23'],
+    ['幺零五号楼南侧西', '1-1'],
+    ['幺〇五号楼南侧西', '1-1'],
+    ['一百零五号楼南侧西', '1-1'],
+    ['幺零六号楼北侧东', '3-2']
+  ]) {
+    const res = resolveLocation(query, customPoints, { deviceId: 'dog-001' });
+    assert.equal(res.status, 'resolved', `expected ${query} to resolve`);
+    assert.equal(res.candidates[0].point_id, expectedId);
+  }
+});

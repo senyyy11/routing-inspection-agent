@@ -1,5 +1,5 @@
 import { createSemanticIndex } from './vector-store.js';
-import { buildPointDocs, detectionSeeds, intentSeeds, routeGroupSeeds } from './intent-seeds.js';
+import { buildDetectionDocs, buildPointDocs, buildRouteGroupDocs, intentSeeds } from './intent-seeds.js';
 
 const DEFAULT_MIN_SCORE = 0.55;
 const DEFAULT_TOP_K = 4;
@@ -38,34 +38,6 @@ function buildIntentDocs() {
   }));
 }
 
-function buildDetectionDocs() {
-  return detectionSeeds.map(seed => ({
-    id: seed.id,
-    text: seed.text,
-    terms: seed.terms,
-    metadata: {
-      code: seed.code,
-      name: seed.name,
-      supported: seed.supported,
-      synonyms: seed.synonyms
-    }
-  }));
-}
-
-function buildRouteGroupDocs() {
-  return routeGroupSeeds.map(seed => ({
-    id: seed.id,
-    text: seed.text,
-    terms: seed.terms,
-    metadata: {
-      name: seed.name,
-      scopeType: seed.scopeType,
-      filter: seed.filter,
-      description: seed.description
-    }
-  }));
-}
-
 export function createSemanticMatcher({
   embeddingClient,
   persistence,
@@ -87,11 +59,11 @@ export function createSemanticMatcher({
   });
 
   const staticIntentDocs = buildIntentDocs();
-  const staticDetectionDocs = buildDetectionDocs();
-  const staticRouteGroupDocs = buildRouteGroupDocs();
 
   let staticSyncedKey = null;
   let lastPointsKey = null;
+  let lastDetectionsKey = null;
+  let lastRouteGroupsKey = null;
 
   function currentSyncKey() {
     return `${embeddingClient?.enabled ? 'on' : 'off'}:${embeddingClient?.model ?? ''}`;
@@ -100,13 +72,9 @@ export function createSemanticMatcher({
   async function ensureStaticCorpora({ signal } = {}) {
     const key = currentSyncKey();
     if (staticSyncedKey === key) return;
-    const [intentSync, detectionSync, routeSync] = await Promise.all([
-      index.syncCorpus('intent', staticIntentDocs, { signal }),
-      index.syncCorpus('detection', staticDetectionDocs, { signal }),
-      index.syncCorpus('route_group', staticRouteGroupDocs, { signal })
-    ]);
+    const intentSync = await index.syncCorpus('intent', staticIntentDocs, { signal });
     // Cache key only if embeddings were not transiently degraded while enabled
-    if (!embeddingClient?.enabled || (!intentSync.degraded && !detectionSync.degraded && !routeSync.degraded)) {
+    if (!embeddingClient?.enabled || !intentSync.degraded) {
       staticSyncedKey = key;
     }
   }
@@ -121,9 +89,33 @@ export function createSemanticMatcher({
     }
   }
 
+  async function ensureDetectionCorpus(catalog = {}, { signal } = {}) {
+    const docs = buildDetectionDocs(catalog);
+    const signature = `${currentSyncKey()}:${docs.map(d => `${d.id}=${d.metadata.supported}:${d.text}`).join('|')}`;
+    if (lastDetectionsKey === signature) return;
+    const sync = await index.syncCorpus('detection', docs, { signal });
+    if (!embeddingClient?.enabled || !sync.degraded) {
+      lastDetectionsKey = signature;
+    }
+  }
+
+  async function ensureRouteGroupCorpus(catalog = {}, { signal } = {}) {
+    const docs = buildRouteGroupDocs(catalog);
+    const signature = `${currentSyncKey()}:${docs.map(d => `${d.id}=${d.text}`).join('|')}`;
+    if (lastRouteGroupsKey === signature) return;
+    const sync = await index.syncCorpus('route_group', docs, { signal });
+    if (!embeddingClient?.enabled || !sync.degraded) {
+      lastRouteGroupsKey = signature;
+    }
+  }
+
   async function syncCatalog(catalog = {}, { signal } = {}) {
-    await ensureStaticCorpora({ signal });
-    await ensurePointCorpus(catalog?.points ?? [], { signal });
+    await Promise.all([
+      ensureStaticCorpora({ signal }),
+      ensurePointCorpus(catalog?.points ?? [], { signal }),
+      ensureDetectionCorpus(catalog, { signal }),
+      ensureRouteGroupCorpus(catalog, { signal })
+    ]);
   }
 
   async function matchPoints(query, points = [], {
@@ -210,10 +202,7 @@ export function createSemanticMatcher({
     const eligiblePoints = filterEligiblePoints(catalogPoints, { deviceId });
     const eligiblePointIds = new Set(eligiblePoints.map(point => String(point.point_id ?? point.id)));
 
-    await Promise.all([
-      ensureStaticCorpora({ signal }),
-      ensurePointCorpus(catalogPoints, { signal })
-    ]);
+    await syncCatalog(catalog, { signal });
 
     // Embed user text once per turn and share across all corpora
     let sharedQueryVector;

@@ -1180,3 +1180,22 @@ test('sanitizeForSpeech, createVoicePlayer, and Message handle nested/unclosed f
   assert.ok(byIdHtml.includes('voice-replay--active'));
   assert.ok(byIdHtml.includes('停止'));
 });
+
+test('createClientId generates valid UUID v4 even when crypto.randomUUID is unavailable over HTTP', async () => {
+  const { createClientId } = await loadJsxModule('ui/chat.jsx');
+  const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+  assert.equal(createClientId({ randomUUID: () => 'native-uuid-1' }), 'native-uuid-1');
+
+  const viaGetRandomValues = createClientId({
+    getRandomValues(arr) {
+      for (let i = 0; i < arr.length; i++) arr[i] = (i * 17 + 5) & 0xff;
+      return arr;
+    }
+  });
+  assert.match(viaGetRandomValues, uuidV4);
+
+  const viaMathFallback = createClientId(null);
+  assert.match(viaMathFallback, uuidV4);
+  assert.notEqual(viaGetRandomValues, viaMathFallback);
+});

@@ -318,6 +318,9 @@ test('10. voice hotwords and homophone correction cover real points, regions, ro
   }
 
   assert.equal(correctVoiceTranscript('去105好楼南侧西查开关窗', catalog).text, '去105号楼南侧西查开关窗');
+  assert.equal(correctVoiceTranscript('去幺零五号楼南侧西查开关窗', catalog).text, '去105号楼南侧西查开关窗');
+  assert.equal(correctVoiceTranscript('去幺〇五号楼查开关窗', catalog).text, '去105号楼查开关窗');
+  assert.equal(correctVoiceTranscript('去幺零六号楼北侧东查开关窗', catalog).text, '去106号楼北侧东查开关窗');
   assert.equal(correctVoiceTranscript('去兰球场过道看落叶', catalog).text, '去篮球场过道看落叶');
   assert.equal(correctVoiceTranscript('去国奇杆巡检', catalog).text, '去国旗杆巡检');
   assert.equal(correctVoiceTranscript('查一下车亮违停', catalog).text, '查一下车辆违停');

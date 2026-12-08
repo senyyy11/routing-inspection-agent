@@ -89,137 +89,183 @@ export const intentSeeds = Object.freeze([
   { id: 'chat-08', intent: 'chat', ruleGroup: 'base', text: '收到，回头需要巡检再叫你。' }
 ]);
 
-export const detectionSeeds = Object.freeze([
-  {
-    id: 'detection:window',
-    code: 'window',
+const DETECTION_SYNONYMS = Object.freeze({
+  window: Object.freeze({
     name: '开关窗',
-    supported: true,
     synonyms: ['开关窗', '窗户', '窗子', '关窗', '开窗', '窗户关了没', '窗户有没有敞着', '窗关严了没'],
-    terms: ['开关窗', '窗户', '关窗', '开窗', 'window'],
-    text: '开关窗检测 window 窗户 窗子 关窗 开窗 窗户关上没 窗户开着还是关着 窗户有没有敞着 窗关严了没'
-  },
-  {
-    id: 'detection:leaves',
-    code: 'leaves',
+    terms: ['开关窗', '窗户', '关窗', '开窗', 'window']
+  }),
+  leaves: Object.freeze({
     name: '落叶',
-    supported: true,
-    synonyms: ['落叶', '树叶', '叶子', '枯叶', '地上落叶', '堆了不少树叶'],
-    terms: ['落叶', '树叶', '叶子', 'leaves'],
-    text: '落叶检测 leaves 落叶 树叶 叶子 枯叶 地上落叶多不多 堆了不少树叶 掉叶子'
-  },
-  {
-    id: 'detection:fire',
-    code: 'fire',
+    synonyms: ['落叶', '树叶', '叶子', '枯叶', '地上落叶', '堆了不少树叶', '掉叶子'],
+    terms: ['落叶', '树叶', '叶子', 'leaves']
+  }),
+  fire: Object.freeze({
     name: '火情',
-    supported: true,
-    synonyms: ['火情', '起火', '明火', '火苗', '着火', '火灾', '失火', '火源'],
-    terms: ['火情', '起火', '明火', '火苗', '着火', 'fire'],
-    text: '火情检测 fire 火情 起火 明火 火苗 着火 火灾 失火 火源 有没有起火的迹象'
-  },
-  {
-    id: 'detection:illegal_parking',
-    code: 'illegal_parking',
+    synonyms: ['火情', '起火', '明火', '火苗', '着火', '火灾', '失火', '火源', '有没有起火的迹象'],
+    terms: ['火情', '起火', '明火', '火苗', '着火', 'fire']
+  }),
+  illegal_parking: Object.freeze({
     name: '车辆违停',
-    supported: false,
-    synonyms: ['车辆违停', '违停', '乱停车', '违规停车', '违章停车', '禁停区停车'],
-    terms: ['车辆违停', '违停', '乱停车', '违规停车', 'illegal_parking'],
-    text: '车辆违停检测 illegal_parking 车辆违停 违停 乱停车 违规停车 违章停车 禁停区有没有车乱停'
-  }
-]);
+    synonyms: ['车辆违停', '违停', '乱停车', '违规停车', '违章停车', '禁停区停车', '禁停区有没有车乱停'],
+    terms: ['车辆违停', '违停', '乱停车', '违规停车', 'illegal_parking']
+  })
+});
 
-export const routeGroupSeeds = Object.freeze([
-  {
-    id: 'group:default_route',
-    name: '默认巡检路线',
-    scopeType: 'default_route',
-    filter: { mode: 'default_route' },
-    description: '预设默认巡检路线（默认路线1 / 默认路线2）',
-    terms: ['默认路线', '常规路线', '默认巡检', '走一圈'],
-    text: '默认巡检路线 默认路线 常规路线 默认巡检 走一圈'
-  },
-  {
-    id: 'group:default_1',
-    name: '默认路线1',
-    scopeType: 'default_route',
-    filter: { mode: 'default_route', route_id: 'default_1' },
-    description: '默认路线1（105号楼 6个点：1-1至6-1）',
-    terms: ['默认路线1', '路线1', '1号路线', '一号路线', '105号楼路线'],
-    text: '默认路线1 路线1 1号路线 一号路线 105号楼路线 105号楼南侧西 105号楼南侧中 105号楼南侧东 105号楼北侧东 105号楼北侧中 105号楼北侧西'
-  },
-  {
-    id: 'group:default_2',
-    name: '默认路线2',
-    scopeType: 'default_route',
-    filter: { mode: 'default_route', route_id: 'default_2' },
-    description: '默认路线2（106号楼北侧 + 105号楼北侧 6个点）',
-    terms: ['默认路线2', '路线2', '2号路线', '二号路线'],
-    text: '默认路线2 路线2 2号路线 二号路线 106号楼北侧西 106号楼北侧中 106号楼北侧东 105号楼北侧东 105号楼北侧中 105号楼北侧西'
-  },
-  {
-    id: 'group:building_105',
-    name: '105号楼',
-    scopeType: 'region',
-    filter: { mode: 'region', region: '105号楼' },
-    description: '105号楼全部巡检点位（南侧西/中/东、北侧东/中/西）',
-    terms: ['105号楼', '105楼', '105号楼全部'],
-    text: '105号楼 105楼 105号楼全部点位 105号楼南侧西 105号楼南侧中 105号楼南侧东 105号楼北侧东 105号楼北侧中 105号楼北侧西'
-  },
-  {
-    id: 'group:building_106',
-    name: '106号楼',
-    scopeType: 'region',
-    filter: { mode: 'region', region: '106号楼' },
-    description: '106号楼全部巡检点位（北侧西/中/东）',
-    terms: ['106号楼', '106楼', '106号楼全部'],
-    text: '106号楼 106楼 106号楼全部点位 106号楼北侧西 106号楼北侧中 106号楼北侧东'
-  },
-  {
-    id: 'group:cafe',
-    name: '咖啡厅',
-    scopeType: 'region',
-    filter: { mode: 'region', region: '咖啡厅' },
-    description: '咖啡厅区域巡检点位（咖啡厅）',
-    terms: ['咖啡厅', '咖啡店', '咖啡馆'],
-    text: '咖啡厅 咖啡店 咖啡馆 咖啡厅区域'
-  },
-  {
-    id: 'group:basketball',
-    name: '篮球场',
-    scopeType: 'region',
-    filter: { mode: 'region', region: '篮球场' },
-    description: '篮球场区域巡检点位（咖啡厅、篮球场过道）',
-    terms: ['篮球场', '篮球场周边', '篮球场区域'],
-    text: '篮球场 篮球场周边 篮球场区域 咖啡厅 篮球场过道'
-  },
-  {
-    id: 'group:fountain',
-    name: '喷泉',
-    scopeType: 'region',
-    filter: { mode: 'region', region: '喷泉' },
-    description: '喷泉区域巡检点位（篮球场过道、国旗杆）',
-    terms: ['喷泉', '喷泉周边', '喷泉区域'],
-    text: '喷泉 喷泉周边 喷泉区域 篮球场过道 国旗杆'
-  },
-  {
-    id: 'group:east_gate',
-    name: '东门',
-    scopeType: 'region',
-    filter: { mode: 'region', region: '东门' },
-    description: '东门区域巡检点位（东门）',
-    terms: ['东门', '园区东门'],
-    text: '东门 园区东门 东门出入口'
-  },
-  {
-    id: 'group:north_gate',
-    name: '北门',
-    scopeType: 'region',
-    filter: { mode: 'region', region: '北门' },
-    description: '北门区域巡检点位（北门）',
-    terms: ['北门', '园区北门'],
-    text: '北门 园区北门 北门出入口'
+function dedupeStrings(values) {
+  const seen = new Set();
+  const out = [];
+  for (const value of values) {
+    if (typeof value !== 'string') continue;
+    const trimmed = value.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
   }
-]);
+  return out;
+}
+
+function pointRegionsOf(point) {
+  if (!point || typeof point !== 'object') return [];
+  if (Array.isArray(point.regions) && point.regions.length > 0) {
+    return dedupeStrings(point.regions);
+  }
+  return dedupeStrings([point.region ?? point.area]);
+}
+
+export function buildDetectionDocs(catalog = {}) {
+  const entries = [];
+  const rawCatalog = catalog?.detectionCatalog;
+  if (rawCatalog && typeof rawCatalog === 'object' && Object.keys(rawCatalog).length > 0) {
+    for (const [key, item] of Object.entries(rawCatalog)) {
+      const code = String(item?.code ?? key).trim();
+      if (!code) continue;
+      const preset = DETECTION_SYNONYMS[code];
+      const name = String(item?.name ?? preset?.name ?? code).trim();
+      const supported = item?.enabled !== false;
+      const synonyms = dedupeStrings([name, ...(preset?.synonyms ?? []), ...(Array.isArray(item?.synonyms) ? item.synonyms : [])]);
+      const terms = dedupeStrings([name, `${name}检测`, code, ...(preset?.terms ?? []), ...(Array.isArray(item?.terms) ? item.terms : [])]);
+      entries.push({
+        id: `detection:${code}`,
+        text: dedupeStrings([`${name}检测`, code, ...synonyms, ...terms]).join(' '),
+        terms,
+        metadata: {
+          code,
+          name,
+          supported,
+          scope: item?.scope ?? null,
+          defaultOn: Boolean(item?.defaultOn),
+          synonyms
+        }
+      });
+    }
+    return entries;
+  }
+
+  const rawDetections = catalog?.detections;
+  if (rawDetections && typeof rawDetections === 'object' && Object.keys(rawDetections).length > 0) {
+    for (const [code, label] of Object.entries(rawDetections)) {
+      const preset = DETECTION_SYNONYMS[code];
+      const name = String(label ?? preset?.name ?? code).trim();
+      const synonyms = dedupeStrings([name, ...(preset?.synonyms ?? [])]);
+      const terms = dedupeStrings([name, `${name}检测`, code, ...(preset?.terms ?? [])]);
+      entries.push({
+        id: `detection:${code}`,
+        text: dedupeStrings([`${name}检测`, code, ...synonyms, ...terms]).join(' '),
+        terms,
+        metadata: {
+          code,
+          name,
+          supported: true,
+          scope: null,
+          defaultOn: false,
+          synonyms
+        }
+      });
+    }
+  }
+  return entries;
+}
+
+export function buildRouteGroupDocs(catalog = {}) {
+  const docs = [];
+  const points = (Array.isArray(catalog?.points) ? catalog.points : []).filter(p => p && p.status !== 'disabled');
+  const pointById = new Map(points.map(p => [String(p.point_id ?? p.id), p]));
+
+  const defaultRoutes = Array.isArray(catalog?.defaultRoutes) && catalog.defaultRoutes.length > 0
+    ? catalog.defaultRoutes
+    : (Array.isArray(catalog?.defaultRoute) && catalog.defaultRoute.length > 0
+      ? [{ id: 'default_1', name: '默认路线', aliases: ['默认路线'], points: catalog.defaultRoute }]
+      : []);
+
+  if (defaultRoutes.length > 0) {
+    const routeNames = dedupeStrings(defaultRoutes.map(r => r?.name));
+    const generalTerms = dedupeStrings(['默认路线', '常规路线', '默认巡检', '走一圈', ...routeNames]);
+    docs.push({
+      id: 'group:default_route',
+      text: dedupeStrings(['默认巡检路线', ...generalTerms]).join(' '),
+      terms: generalTerms,
+      metadata: {
+        name: '默认巡检路线',
+        scopeType: 'default_route',
+        filter: { mode: 'default_route' },
+        description: routeNames.length > 1
+          ? `预设默认巡检路线（${routeNames.join(' / ')}）`
+          : '预设默认巡检路线'
+      }
+    });
+
+    for (const route of defaultRoutes) {
+      if (!route || typeof route !== 'object') continue;
+      const routeId = String(route.id ?? route.name ?? '').trim();
+      const routeName = String(route.name ?? routeId).trim();
+      if (!routeId || !routeName) continue;
+      const aliases = dedupeStrings(Array.isArray(route.aliases) ? route.aliases : []);
+      const routePointIds = Array.isArray(route.points) ? route.points : [];
+      const routePointNames = dedupeStrings(
+        routePointIds.map(id => pointById.get(String(id))?.name)
+      );
+      const terms = dedupeStrings([routeName, ...aliases]);
+      docs.push({
+        id: `group:${routeId}`,
+        text: dedupeStrings([routeName, ...aliases, ...routePointNames]).join(' '),
+        terms,
+        metadata: {
+          name: routeName,
+          scopeType: 'default_route',
+          filter: { mode: 'default_route', route_id: routeId },
+          description: `${routeName}（共 ${routePointIds.length} 个点位）`
+        }
+      });
+    }
+  }
+
+  const regionToPointNames = new Map();
+  for (const point of points) {
+    for (const region of pointRegionsOf(point)) {
+      if (!regionToPointNames.has(region)) regionToPointNames.set(region, []);
+      if (point.name) regionToPointNames.get(region).push(point.name);
+    }
+  }
+
+  for (const [region, names] of regionToPointNames.entries()) {
+    const uniqueNames = dedupeStrings(names);
+    const terms = dedupeStrings([region, `${region}区域`, `${region}周边`, `${region}全部`]);
+    docs.push({
+      id: `group:region:${region}`,
+      text: dedupeStrings([...terms, ...uniqueNames]).join(' '),
+      terms,
+      metadata: {
+        name: region,
+        scopeType: 'region',
+        filter: { mode: 'region', region },
+        description: `${region}区域巡检点位（${uniqueNames.join('、')}）`
+      }
+    });
+  }
+
+  return docs;
+}
 
 export function buildPointDocs(points = []) {
   return (Array.isArray(points) ? points : []).map(point => {

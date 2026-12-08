@@ -1,4 +1,5 @@
 import { pinyin } from 'pinyin-pro';
+import { normalizeChineseNumbers } from './lexical-fallback.js';
 
 export function locationThresholds(env = {}) {
   const config = { minimum: Number(env.POINT_RESOLVE_MIN_SCORE ?? 0.66),
@@ -9,14 +10,12 @@ export function locationThresholds(env = {}) {
 }
 
 const defaults = locationThresholds();
-const cnDigits = { 零: '0', 一: '1', 二: '2', 两: '2', 三: '3', 四: '4', 五: '5', 六: '6', 七: '7', 八: '8', 九: '9' };
-const normalizeNumbers = value => value
-  .replace(/([一二两三四五六七八九])百零([一二两三四五六七八九])/g, (_, a, b) => `${cnDigits[a]}0${cnDigits[b]}`)
-  .replace(/([零一二两三四五六七八九]{2,3})(?=号)/g, match => [...match].map(ch => cnDigits[ch] ?? ch).join(''))
-  .replace(/([零一二两三四五六七八九])(?=号点?)/g, (_, ch) => cnDigits[ch] ?? ch);
-const normalize = value => normalizeNumbers(value.normalize('NFKC').toLowerCase()).replace(/[^\p{L}\p{N}]/gu, '');
+const normalize = value => normalizeChineseNumbers(value.normalize('NFKC').toLowerCase())
+  .replace(/(?<=\d)-(?=\d)/g, '\u0000')
+  .replace(/[^\p{L}\p{N}\u0000]/gu, '')
+  .replace(/\u0000/g, '-');
 const digitsOf = value => value.match(/\d+/g)?.join(',') ?? '';
-const synonymous = value => value.replace(/咖啡[厅馆店]/g, '咖啡').replace(/停车[场区]/g, '停车');
+const synonymous = value => value.replace(/咖啡[厅馆店]/g, '咖啡');
 const phonetic = value => normalize(pinyin(value, { toneType: 'none' }));
 const idOf = point => point.point_id ?? point.id;
 

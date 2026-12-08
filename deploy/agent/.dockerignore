@@ -1,0 +1,7 @@
+node_modules
+.npm-cache
+.local-run
+.env
+.env.*
+test
+*.log

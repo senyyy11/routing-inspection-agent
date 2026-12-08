@@ -1,21 +1,64 @@
 import { pinyin } from 'pinyin-pro';
 
-const CN_DIGITS = { 零: '0', 一: '1', 二: '2', 两: '2', 三: '3', 四: '4', 五: '5', 六: '6', 七: '7', 八: '8', 九: '9' };
+const CN_DIGITS = Object.freeze({
+  零: '0',
+  〇: '0',
+  一: '1',
+  幺: '1',
+  二: '2',
+  两: '2',
+  三: '3',
+  四: '4',
+  五: '5',
+  六: '6',
+  七: '7',
+  八: '8',
+  九: '9'
+});
+
+export function normalizeChineseNumbers(text) {
+  if (typeof text !== 'string' || !text) return '';
+  return text
+    .replace(
+      /([一幺二两三四五六七八九])百(?:([零〇])([一幺二两三四五六七八九])|([一幺二两三四五六七八九])十([一幺二两三四五六七八九])?|([一幺二两三四五六七八九]))?(?=号)/g,
+      (_, hundred, hasZero, zeroUnit, ten, tenUnit, shortTen) => {
+        const h = Number(CN_DIGITS[hundred]);
+        if (hasZero) return String(h * 100 + Number(CN_DIGITS[zeroUnit]));
+        if (ten) return String(h * 100 + Number(CN_DIGITS[ten]) * 10 + (tenUnit ? Number(CN_DIGITS[tenUnit]) : 0));
+        if (shortTen) return String(h * 100 + Number(CN_DIGITS[shortTen]) * 10);
+        return String(h * 100);
+      }
+    )
+    .replace(
+      /([二两三四五六七八九])?十([一幺二两三四五六七八九])?(?=号)/g,
+      (_, ten, unit) => {
+        const tens = ten ? Number(CN_DIGITS[ten]) : 1;
+        const units = unit ? Number(CN_DIGITS[unit]) : 0;
+        return String(tens * 10 + units);
+      }
+    )
+    .replace(
+      /([零〇一幺二两三四五六七八九]{2,4})(?=号)/g,
+      match => [...match].map(ch => CN_DIGITS[ch] ?? ch).join('')
+    )
+    .replace(
+      /([零〇一幺二两三四五六七八九])(?=号)/g,
+      (_, ch) => CN_DIGITS[ch] ?? ch
+    );
+}
 
 export const DOMAIN_SYNONYM_GROUPS = Object.freeze([
-  { tag: 'syn_coffee', terms: ['转角咖啡', '咖啡店', '咖啡厅', '咖啡馆', '喝咖啡', '买咖啡', '喝杯咖啡', '咖啡'] },
-  { tag: 'syn_parking', terms: ['停车区', '停车场', '停放车', '放车', '泊车', '停车', '空车位', '车位占用', '车位', '空位', '停满', '地方停'] },
+  { tag: 'syn_coffee', terms: ['咖啡店', '咖啡厅', '咖啡馆', '喝咖啡', '买咖啡', '喝杯咖啡', '咖啡'] },
+  { tag: 'syn_illegal_parking', terms: ['车辆违停', '违停', '乱停车', '违规停车', '违章停车', '禁停区停车'] },
   { tag: 'syn_leaves', terms: ['落叶', '树叶', '叶子', '枯叶', '掉叶', '扫叶'] },
   { tag: 'syn_fire', terms: ['火情', '起火', '明火', '火苗', '着火', '火灾', '失火', '火源', '有火'] },
-  { tag: 'syn_smoke', terms: ['烟雾', '冒烟', '浓烟', '起烟', '烟味', '烧焦味', '焦味', '有烟', '烟气'] },
-  { tag: 'syn_crowd', terms: ['人员聚集', '人群', '聚在一起', '聚一块', '人多', '扎堆', '拥挤', '聚众', '很多人', '聚集'] },
   { tag: 'syn_window', terms: ['开关窗', '关窗', '开窗', '窗户', '窗子', '窗关', '窗没关', '窗敞着', '没关窗', '关严'] },
-  { tag: 'syn_warehouse', terms: ['仓库', '货仓', '库房', '仓储', '存货'] },
-  { tag: 'syn_corridor', terms: ['连廊', '走廊', '过道', '通道'] },
-  { tag: 'syn_plaza', terms: ['广场', '大广场', '空地'] },
-  { tag: 'syn_building', terms: ['北楼', '大楼', '楼宇', '办公楼'] },
-  { tag: 'syn_east_gate', terms: ['东门', '东出口', '东入口', '东边门口'] },
-  { tag: 'syn_south_gate', terms: ['南门', '南出口', '南入口', '南边门口'] },
+  { tag: 'syn_passage', terms: ['篮球场过道', '喷泉过道', '过道', '走廊', '通道'] },
+  { tag: 'syn_flagpole', terms: ['国旗杆', '旗杆'] },
+  { tag: 'syn_basketball', terms: ['篮球场', '球场'] },
+  { tag: 'syn_fountain', terms: ['喷泉'] },
+  { tag: 'syn_east_gate', terms: ['东门', '东出口', '东入口', '东边门口', '东侧出入口'] },
+  { tag: 'syn_north_gate', terms: ['北门', '北出口', '北入口', '北边门口', '北侧出入口'] },
   { tag: 'syn_gate', terms: ['出入口', '门口', '大门'] },
   { tag: 'syn_schedule', terms: ['定时', '每天', '每日', '每周', '定期', '周期', '每晚', '明早起每天', '定时计划', '定时规则'] },
   { tag: 'syn_schedule_edit', terms: ['改定时', '修改定时', '暂停定时', '恢复定时', '删除定时', '调整定时', '暂停规则', '恢复规则'] },
@@ -34,10 +77,7 @@ const ONLY_QUERY_CUE_PATTERN = /只(?:查|看|查询|问)|先查.*再决定|(?:�
 
 export function normalizeLexicalText(text) {
   if (typeof text !== 'string') return '';
-  return text
-    .normalize('NFKC')
-    .toLowerCase()
-    .replace(/([零一二两三四五六七八九])(?=号点?)/g, (_, ch) => CN_DIGITS[ch] ?? ch)
+  return normalizeChineseNumbers(text.normalize('NFKC').toLowerCase())
     .replace(/[^\p{L}\p{N}]/gu, '');
 }
 
@@ -291,7 +331,7 @@ export function scoreLexical(query, docs = []) {
     let combined;
     if (querySyns.size > 0 && synonymScore > 0) {
       combined = 0.35 * bm25Score + 0.20 * ngramScore + 0.35 * synonymScore + 0.10 * pinyinScore;
-      // Preserve strong synonym matches when wording differs completely (e.g., "喝咖啡那块" vs "转角咖啡", "放车的地方" vs "停车区")
+      // Preserve strong synonym matches when wording differs completely (e.g., "喝咖啡那块" vs "咖啡厅", "有没有车乱停" vs "车辆违停")
       combined = Math.max(combined, 0.72 * synonymScore + 0.18 * bm25Score + 0.10 * pinyinScore);
     } else {
       combined = 0.45 * bm25Score + 0.30 * ngramScore + 0.25 * pinyinScore;

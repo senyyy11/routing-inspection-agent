@@ -290,7 +290,9 @@ const DIGIT_PINYIN = Object.freeze({
 
 const ZH_DIGIT_TO_ASCII = Object.freeze({
   零: '0',
+  〇: '0',
   一: '1',
+  幺: '1',
   二: '2',
   三: '3',
   四: '4',
@@ -300,6 +302,8 @@ const ZH_DIGIT_TO_ASCII = Object.freeze({
   八: '8',
   九: '9'
 });
+
+const DIGIT_CONTEXT_CHAR = /[0-9零〇一幺二两三四五六七八九十百号楼点杠\-]/;
 
 function normalizeDigitVariant(str) {
   return [...str].map(ch => ZH_DIGIT_TO_ASCII[ch] ?? ch).join('');
@@ -323,7 +327,16 @@ function toPinyinArray(str) {
       const py = pinyin(ch, { toneType: 'none', type: 'array', nonZh: 'spaced' });
       return String(py[0] ?? ch).toLowerCase();
     });
-  return aligned.map(token => DIGIT_PINYIN[token] ?? token);
+  return aligned.map((token, idx) => {
+    const ch = chars[idx];
+    if (ch === '〇') return 'ling';
+    if (ch === '幺') {
+      const prev = chars[idx - 1] ?? '';
+      const next = chars[idx + 1] ?? '';
+      if (DIGIT_CONTEXT_CHAR.test(prev) || DIGIT_CONTEXT_CHAR.test(next)) return 'yi';
+    }
+    return DIGIT_PINYIN[token] ?? token;
+  });
 }
 
 function buildHomophoneIndex(catalog) {
