@@ -255,8 +255,8 @@
 | `is_daily` | boolean | 是 | `true` = 第一类每日任务：设备保存该任务并**每天在 `execute_time` 指定的时刻自动执行**，直到被取消；`false` = 第二类任务：只执行**这一次**（执行时间即 `startAt`） |
 | `execute_time` | string (`"HH:mm"`) | `is_daily: true` 时必填 | 仅第一类每日任务携带，24 小时制每日自动执行时刻（如 `"08:00"`、`"20:30"`，时区与 `startAt` 一致）；第二类任务不传此字段 |
 | `source_id` | string | 是 | 任务来源，智能体平台固定为 `"inspection-agent"` |
-| `points` | `Array<Point>`（非空有序） | 是 | 巡检点位有序列表，机器狗按数组顺序巡检：`pointId`（string，平台点位编号，如 `"1-1"`）、`detections`（`string[]`，该站执行的点位级检测编码数组，如 `["window"]`，无点位级检测时传 `[]`）、`lat`（number，**可选**，纬度 ±90，无坐标时不传）、`lng`（number，**可选**，经度 ±180，无坐标时不传） |
-| `global_detections` | `string[]` | 是 | 全局任务检测编码数组，任务全程沿途生效。开启落叶检测传 `["leaves"]`，不开启传 `[]`；不含机器狗默认必开的 `fire`；未来开放车辆违停后复用本字段传入 `"illegal_parking"` |
+| `points` | `Array<Point>`（非空有序） | 是 | 巡检点位有序列表，机器狗按数组顺序巡检：`point`（`[number, number]`，由平台点位编号 `"x-y"` 转换而成的数字数组，如 `[1, 1]`）、`detections`（string，该站执行的点位级检测编码，如 `"window"`，无点位级检测时传 `""`）、`lat`（number，**可选**，纬度 ±90，无坐标时不传）、`lng`（number，**可选**，经度 ±180，无坐标时不传） |
+| `global_detections` | string | 是 | 全局任务检测编码，任务全程沿途生效（单次任务最多开启 1 项全局检测）。开启落叶检测传 `"leaves"`，不开启传 `""`；不含机器狗默认必开的 `fire`；未来开放车辆违停后复用本字段传入 `"illegal_parking"` |
 | `startAt` | string (ISO 8601 + 时区) | 是 | 计划开始时间。`is_daily: false`：本次执行的开始时间（立即执行时为下发当前时刻，预约/提前下发时为未来时刻）；`is_daily: true`：**首次执行时间**（同时带站点时区偏移） |
 | `count` | integer | 是 | 单次巡检遍数，平台固定传 `1`。机器狗无需支持连续多遍巡检；需要多次巡检时平台会分多次下发 |
 | `priority` | `"low"` \| `"normal"` \| `"high"` | 是 | 任务优先级，默认 `"normal"` |
@@ -271,16 +271,16 @@
   "is_daily": false,
   "source_id": "inspection-agent",
   "points": [
-    { "pointId": "1-1", "detections": ["window"] },
-    { "pointId": "2-1", "detections": ["window"] }
+    { "point": [1, 1], "detections": "window" },
+    { "point": [2, 1], "detections": "window" }
   ],
-  "global_detections": ["leaves"],
+  "global_detections": "leaves",
   "startAt": "2026-12-03T15:00:00+08:00",
   "count": 1,
   "priority": "normal"
 }
 ```
-> 说明：`lat`、`lng` 为可选字段，当前现场点位以 `pointId` 为准、未配置经纬度时不传；若后续补充了经纬度，平台将在对应点位对象中附带 `lat`、`lng`。
+> 说明：`lat`、`lng` 为可选字段，当前现场点位以 `point`（`[x, y]`）为准、未配置经纬度时不传；若后续补充了经纬度，平台将在对应点位对象中附带 `lat`、`lng`。
 
 **请求样例 ②：第一类 · 每日任务（`is_daily: true`，每天 08:00 自动执行默认路线1 开关窗检测，只下发这一次）**
 ```json
@@ -293,14 +293,14 @@
   "execute_time": "08:00",
   "source_id": "inspection-agent",
   "points": [
-    { "pointId": "1-1", "detections": ["window"] },
-    { "pointId": "2-1", "detections": ["window"] },
-    { "pointId": "3-1", "detections": ["window"] },
-    { "pointId": "4-1", "detections": ["window"] },
-    { "pointId": "5-1", "detections": ["window"] },
-    { "pointId": "6-1", "detections": ["window"] }
+    { "point": [1, 1], "detections": "window" },
+    { "point": [2, 1], "detections": "window" },
+    { "point": [3, 1], "detections": "window" },
+    { "point": [4, 1], "detections": "window" },
+    { "point": [5, 1], "detections": "window" },
+    { "point": [6, 1], "detections": "window" }
   ],
-  "global_detections": [],
+  "global_detections": "",
   "startAt": "2026-12-04T08:00:00+08:00",
   "count": 1,
   "priority": "normal"
@@ -320,11 +320,11 @@
   "is_daily": false,
   "source_id": "inspection-agent",
   "points": [
-    { "pointId": "1-3", "detections": [] },
-    { "pointId": "2-3", "detections": [] },
-    { "pointId": "3-3", "detections": [] }
+    { "point": [1, 3], "detections": "" },
+    { "point": [2, 3], "detections": "" },
+    { "point": [3, 3], "detections": "" }
   ],
-  "global_detections": ["leaves"],
+  "global_detections": "leaves",
   "startAt": "2026-12-04T20:00:00+08:00",
   "count": 1,
   "priority": "normal"
