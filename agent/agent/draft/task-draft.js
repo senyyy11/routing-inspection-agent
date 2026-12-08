@@ -8,6 +8,21 @@ export { slotFields };
 
 // Initial prompt + 2 follow-ups = 3 prompts total; if still unanswered on the next turn, apply default fallback.
 export const MAX_CLARIFY_PROMPTS = 3;
+export const MAX_GLOBAL_DETECTIONS = 1;
+
+function globalConflictError(globalCodes, catalog, extra = {}) {
+  const defs = catalogDetectionDefs(catalog);
+  const labels = globalCodes.map(code => {
+    const name = defs[code]?.name ?? catalog?.detections?.[code] ?? code;
+    return /检测$|报警$/u.test(name) ? name : `${name}检测`;
+  });
+  return {
+    code: 'GLOBAL_DETECTION_CONFLICT',
+    detections: globalCodes,
+    text: `机器狗单次巡检仅支持开启 1 项全局检测，无法同时开启${labels.join('和')}。请选择保留哪一项。`,
+    ...extra
+  };
+}
 
 export function requestedAreasFromRoute(route) {
   const areas = [];
@@ -265,6 +280,15 @@ export function parseTaskDetectionsInput(input, catalog) {
     }
     const pointDetections = [...new Set(Array.isArray(val.point_detections) ? val.point_detections : [])];
     const globalDetections = [...new Set(Array.isArray(val.global_detections) ? val.global_detections : [])];
+    if (globalDetections.length > MAX_GLOBAL_DETECTIONS) {
+      return {
+        hasInput: true,
+        error: globalConflictError(globalDetections, catalog, {
+          pointDetections,
+          ...(val.point_plan && { pointPlan: val.point_plan })
+        })
+      };
+    }
     const hasCustomPlan = Boolean(val.point_plan && Object.keys(val.point_plan).length) || Boolean(val.point_assignments?.length);
     return {
       hasInput: true,
@@ -360,6 +384,13 @@ export function parseTaskDetectionsInput(input, catalog) {
   for (const tok of assignmentTokens) {
     const err = inspectToken(tok, true);
     if (err) return { hasInput: true, error: err };
+  }
+
+  if (globalSet.size > MAX_GLOBAL_DETECTIONS) {
+    return {
+      hasInput: true,
+      error: globalConflictError([...globalSet], catalog, { pointDetections: [...pointSet] })
+    };
   }
 
   const normalizedAssignments = Array.isArray(rawPointAssignments) && rawPointAssignments.length
@@ -711,6 +742,14 @@ export function resolveTaskDetections(draft, locations, catalog) {
 
   // 6. Build notices & labels
   const globalDetections = [...globalSet];
+  if (globalDetections.length > MAX_GLOBAL_DETECTIONS) {
+    return {
+      error: globalConflictError(globalDetections, catalog, {
+        pointDetections: [...pointGlobal],
+        pointPlan
+      })
+    };
+  }
   const notices = [];
   for (const [detCode, skippedSet] of partialSkips.entries()) {
     const skippedLocs = [...skippedSet].map(idx => locations[idx]);
@@ -1135,15 +1174,21 @@ export function draftPrompt(session, catalog, { countPrompt = true } = {}) {
     : slot === 'task_detections' ? detectionSlotOptions(routePoints, catalog, action)
     : slot === 'execute_at' ? [action('立即执行', 'immediate'), action('指定时间', { editor: 'time' })] : [];
 
+  const enabledGlobalDefs = Object.values(defs)
+    .filter(def => def.enabled !== false && def.scope === 'global');
+  const globalLimitNote = enabledGlobalDefs.length > MAX_GLOBAL_DETECTIONS
+    ? '全局检测单次仅可任选 1 项，火情检测为机器狗默认全程开启项'
+    : '火情检测为机器狗默认全程开启项';
+
   let taskDetectionsQuestion;
   if (supportedPointDefs.length && isMixedCapabilities) {
-    taskDetectionsQuestion = `路线已确定：${routeSummary}。本次巡检要执行哪些检测任务？也可以直接说明不同点位分别执行哪些检测。（火情检测为机器狗默认全程开启项）`;
+    taskDetectionsQuestion = `路线已确定：${routeSummary}。本次巡检要执行哪些检测任务？也可以直接说明不同点位分别执行哪些检测。（${globalLimitNote}）`;
   } else if (supportedPointDefs.length) {
-    taskDetectionsQuestion = `路线已确定${routeSummary ? `（${routeSummary}）` : ''}，本次巡检要执行哪些检测任务？（火情检测为机器狗默认全程开启项）`;
+    taskDetectionsQuestion = `路线已确定${routeSummary ? `（${routeSummary}）` : ''}，本次巡检要执行哪些检测任务？（${globalLimitNote}）`;
   } else if (hasRegionNameMismatch) {
-    taskDetectionsQuestion = `路线已确定：${routeSummary}，该路线点位不支持点位级检测，本次巡检要执行哪些检测任务？（火情检测为机器狗默认全程开启项）`;
+    taskDetectionsQuestion = `路线已确定：${routeSummary}，该路线点位不支持点位级检测，本次巡检要执行哪些检测任务？（${globalLimitNote}）`;
   } else {
-    taskDetectionsQuestion = `路线已确定${routeSummary ? `（${routeSummary}）` : ''}，该路线点位不支持点位级开关窗检测，本次巡检要执行哪些检测任务？（火情检测为机器狗默认全程开启项）`;
+    taskDetectionsQuestion = `路线已确定${routeSummary ? `（${routeSummary}）` : ''}，该路线点位不支持点位级开关窗检测，本次巡检要执行哪些检测任务？（${globalLimitNote}）`;
   }
 
   let hint = '';
@@ -1257,6 +1302,29 @@ export function errorPrompt(session, errors, catalog, { prefix = '', locationCho
       detectionOption('改为仅常规巡检（仅默认火情）', { point_detections: [], global_detections: [], mode: 'routine_only' }),
       ...defaultRouteOptions(catalog, routeOption),
       routeOption('选择区域', { editor: 'area' })
+    );
+  } else if (error?.code === 'GLOBAL_DETECTION_CONFLICT' && draft) {
+    const defs = catalogDetectionDefs(catalog);
+    const existingTd = draft.slots.task_detections?.state === 'filled' ? draft.slots.task_detections.value : null;
+    const preservedPoints = Array.isArray(error.pointDetections) && error.pointDetections.length
+      ? error.pointDetections
+      : (existingTd?.point_detections ?? []);
+    const preservedPlan = error.pointPlan ?? existingTd?.point_plan;
+    const conflictCodes = Array.isArray(error.detections) && error.detections.length
+      ? error.detections
+      : Object.values(defs).filter(def => def.enabled !== false && def.scope === 'global').map(def => def.code);
+    for (const code of conflictCodes) {
+      const name = defs[code]?.name ?? catalog.detections?.[code] ?? code;
+      const label = /检测$|报警$/u.test(name) ? name : `${name}检测`;
+      slotOptions.push(detectionOption(`仅保留${label}（全程）`, {
+        point_detections: [...preservedPoints],
+        global_detections: [code],
+        mode: 'explicit',
+        ...(preservedPlan && { point_plan: preservedPlan })
+      }));
+    }
+    slotOptions.push(
+      detectionOption('改为仅常规巡检（仅默认火情）', { point_detections: [], global_detections: [], mode: 'routine_only' })
     );
   } else if (error?.code === 'UNSUPPORTED_DETECTION' || error?.code === 'FIRE_CANNOT_DISABLE') {
     // Keep the direct policy error message without diluting it with unrelated prompts.
@@ -1397,12 +1465,12 @@ export function mergeTaskDraft(session, input, catalog, { focus, messageId, uiSc
     : replacingRoute ? undefined : existingTaskDetections;
 
   let routeFailure;
-  if (routeUpdate && !parsedDetections.error) {
+  if (routeUpdate && (!parsedDetections.error || parsedDetections.error.code === 'GLOBAL_DETECTION_CONFLICT')) {
     const change = migrateRoute(input);
     const candidate = {
       ...session.draft,
       ...change,
-      taskDetections: effectiveTaskDetections,
+      taskDetections: parsedDetections.error ? undefined : effectiveTaskDetections,
       detection: undefined,
       detections: undefined,
       global_detections: undefined,
@@ -1481,7 +1549,7 @@ export function mergeTaskDraft(session, input, catalog, { focus, messageId, uiSc
       delete draft.pending_point_region;
       resetClarifyPrompt(draft, ['route', 'default_route', 'point_region']);
       clearDefaultNotice(session, 'route');
-      if (effectiveTaskDetections) {
+      if (!parsedDetections.error && effectiveTaskDetections) {
         put('task_detections', materializeDetectionSlot(effectiveTaskDetections, checked));
         if (parsedDetections.hasInput) {
           resetClarifyPrompt(draft, 'task_detections');
@@ -1554,7 +1622,7 @@ export function mergeTaskDraft(session, input, catalog, { focus, messageId, uiSc
   };
   const invalid = {
     route: Boolean(routeFailure) || errors.some(error => error.code === 'INVALID_ROUTE'),
-    task_detections: Boolean(parsedDetections.error) || errors.some(error => ['POINT_DETECTION', 'UNSUPPORTED_DETECTION', 'FIRE_CANNOT_DISABLE', 'INVALID_DETECTION'].includes(error.code)),
+    task_detections: Boolean(parsedDetections.error) || errors.some(error => ['POINT_DETECTION', 'UNSUPPORTED_DETECTION', 'GLOBAL_DETECTION_CONFLICT', 'FIRE_CANNOT_DISABLE', 'INVALID_DETECTION'].includes(error.code)),
     execute_at: errors.some(error => error.code === 'INVALID_TIME'),
     target_device: errors.some(error => error.code === 'DEVICE_NOT_FOUND'),
     priority: errors.some(error => error.code === 'INVALID_PRIORITY')

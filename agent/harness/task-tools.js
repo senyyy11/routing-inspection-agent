@@ -38,7 +38,7 @@ export function taskTools(session, request, store, deviceId = session.deviceId) 
       try {
         result = await request('create', {
           ...command,
-          global_detections: Array.isArray(command.global_detections) ? command.global_detections : [],
+          global_detections: Array.isArray(command.global_detections) ? command.global_detections.slice(0, 1) : [],
           taskId: generateAgentTaskId(),
           is_daily: false,
           source_id: AGENT_SOURCE_ID

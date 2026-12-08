@@ -561,3 +561,65 @@ test('6. Strategy A: point/region name collision disambiguates cleanly, respects
   assert.deepEqual(c4.proposal.details.locations.map(p => p.point_id), ['4-3', '6-3']);
   assert.ok(c4.proposal.details.notices.some(n => n.code === 'DEFAULT_APPLIED'));
 });
+
+test('7. single global detection limit intercepts multi-global requests, preserves route and point detections on resolution', async () => {
+  const dualGlobalCatalog = structuredClone(catalog);
+  dualGlobalCatalog.detectionCatalog = {
+    ...catalog.detectionCatalog,
+    illegal_parking: { code: 'illegal_parking', name: '车辆违停', scope: 'global', enabled: true, defaultOn: false }
+  };
+  dualGlobalCatalog.detections = { ...catalog.detections, illegal_parking: '车辆违停' };
+
+  // 7a. Same-turn multi-global (window + leaves + illegal_parking) -> intercepted with GLOBAL_DETECTION_CONFLICT,
+  //     valid route is preserved, and conflict buttons preserve point-level window detection!
+  const s1 = newSession();
+  const conflict = await handle(s1, {
+    intent: 'create',
+    mode: 'new',
+    route: { selectors: [{ mode: 'all', filters: { area: ['105号楼'] } }] },
+    detections: ['window', 'leaves', 'illegal_parking']
+  }, {}, dualGlobalCatalog);
+  assert.equal(conflict.errorCode, 'GLOBAL_DETECTION_CONFLICT');
+  assert.equal(conflict.proposal, undefined);
+  assert.match(conflict.text, /仅支持开启 1 项全局检测/);
+  assert.equal(s1.taskDraft.slots.route.state, 'filled');
+  assert.equal(s1.taskDraft.slots.route.value.materialized_points.length, 6);
+  assert.equal(conflict.slotOptions.length, 3);
+  const keepLeaves = conflict.slotOptions.find(o => o.label.includes('落叶'));
+  const keepParking = conflict.slotOptions.find(o => o.label.includes('车辆违停'));
+  assert.ok(keepLeaves);
+  assert.ok(keepParking);
+
+  const resolved = await handle(s1, { intent: 'draft_slot', ...keepParking.action }, {}, dualGlobalCatalog);
+  assert.equal(resolved.errorCode, undefined);
+  assert.ok(resolved.proposal);
+  assert.deepEqual(resolved.proposal.details.global_detections, ['illegal_parking']);
+  assert.deepEqual(resolved.proposal.details.locations.map(p => p.detections), Array(6).fill(['window']));
+
+  // 7b. Cross-point multi-global ("东门查落叶，北门查车辆违停") -> intercepted with GLOBAL_DETECTION_CONFLICT
+  const crossBad = prepareInspection({
+    route: {
+      selectors: [{
+        mode: 'explicit',
+        order: 'as_given',
+        points: [
+          { point: '东门', detection: 'leaves' },
+          { point: '北门', detection: 'illegal_parking' }
+        ]
+      }]
+    },
+    timing: 'immediate'
+  }, dualGlobalCatalog, 'dog-001');
+  assert.equal(crossBad.routeError?.code, 'GLOBAL_DETECTION_CONFLICT');
+  assert.match(crossBad.text, /仅支持开启 1 项全局检测/);
+
+  // 7c. Single global + point-level detection succeeds cleanly
+  const singleOk = prepareInspection({
+    route: { selectors: [{ mode: 'all', filters: { area: ['106号楼'] } }] },
+    detections: ['window', 'illegal_parking'],
+    timing: 'immediate'
+  }, dualGlobalCatalog, 'dog-001');
+  assert.equal(singleOk.routeError, undefined);
+  assert.deepEqual(singleOk.command.global_detections, ['illegal_parking']);
+  assert.deepEqual(singleOk.command.points.map(p => p.detections), Array(3).fill(['window']));
+});

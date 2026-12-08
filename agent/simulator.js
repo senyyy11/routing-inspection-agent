@@ -17,19 +17,29 @@ export async function startDog(url, id, initialState = 'idle', { profile = 'snak
     running = { taskId: 'existing-task', taskName: '模拟预置任务', priority: 'high', status: 'running', finishAt: Infinity };
     tasks.set(running.taskId, running);
   }
+  const parseDetections = value => {
+    if (Array.isArray(value)) return value.filter(Boolean);
+    if (typeof value === 'string' && value.trim()) {
+      return value.split(',').map(item => item.trim()).filter(Boolean);
+    }
+    return [];
+  };
+  const pointLabelOf = point => {
+    if (Array.isArray(point?.point)) return point.point.join('-');
+    return point?.point ?? point?.pointId ?? '';
+  };
   const completedResults = task => {
     const stationResults = (task.points ?? []).map((point, index) => {
-      const pointDetections = Array.isArray(point?.detections)
-        ? point.detections.filter(Boolean)
+      const pointDetections = point?.detections !== undefined
+        ? parseDetections(point.detections)
         : (point?.detection ? [point.detection] : []);
-      const label = point?.pointId ? `第 ${index + 1} 站 ${point.pointId}` : `第 ${index + 1} 站`;
+      const pointLabel = pointLabelOf(point);
+      const label = pointLabel ? `第 ${index + 1} 站 ${pointLabel}` : `第 ${index + 1} 站`;
       return pointDetections.length
         ? `${label}模拟检测完成（${pointDetections.map(detectionName).join('、')}）`
         : `${label}模拟检测完成`;
     });
-    const globalDetections = Array.isArray(task.global_detections)
-      ? [...new Set(task.global_detections.filter(Boolean))]
-      : [];
+    const globalDetections = [...new Set(parseDetections(task.global_detections))];
     const alwaysOn = Object.values(detectionCatalog)
       .filter(item => item.enabled && item.scope === 'always_on')
       .map(item => item.name);
@@ -167,8 +177,8 @@ export async function startDog(url, id, initialState = 'idle', { profile = 'snak
       case 'alarms': return task ? { status: task.status, alarms: [] } : { status: 'unknown' };
       case 'images': {
         const points = task?.status === 'completed' ? task.points.slice().reverse() : [];
-        const images = points.slice(0, request.limit).map(({ pointId }) => ({
-          label: `模拟图片 ${pointId}`,
+        const images = points.slice(0, request.limit).map(point => ({
+          label: `模拟图片 ${pointLabelOf(point)}`,
           url: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="240" height="100"><rect width="240" height="100" fill="#c6e6de"/><text x="25" y="55">Simulated inspection</text></svg>')
         }));
         return { status: task?.status ?? 'unknown', images, total: points.length };

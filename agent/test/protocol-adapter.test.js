@@ -118,66 +118,95 @@ test('deviceTopics separates inspection/v1 and inspection/demo across all four c
   }
 });
 
-test('encodeRequest matches legacy backend/device.js wire format byte-for-byte and enforces QoS/retain', () => {
+test('encodeRequest serializes wire format cleanly, transforms create payload for robot dog, and enforces QoS/retain', () => {
   const requestId = '2b57790c-0047-4f26-a632-6de9112117da';
   const now = 1_893_456_000_000;
   const timeoutMs = 4000;
 
-  // Legacy backend/device.js exact encoding formula for byte-for-byte comparison
-  const legacyEncode = (action, data) => {
-    const planned = action === 'create' && data?.run_id && data.run_kind !== 'one_off' ? Date.parse(data.startAt) : NaN;
-    const expiresAt = Math.min(now + timeoutMs, Number.isFinite(planned) ? planned : Infinity);
-    return JSON.stringify({ ...data, requestId, action, expiresAt });
-  };
-
-  const cases = [
+  const nonCreateCases = [
     ['device_status', undefined, 1],
     ['device_alarms', undefined, 1],
     ['status', { taskId: 'gw-task-201' }, 1],
     ['status', { taskId: 'run-1', run_id: 'run-1' }, 1],
     ['alarms', { taskId: 'gw-task-201' }, 1],
     ['images', { taskId: 'gw-task-201', limit: 3 }, 1],
-    ['create', {
-      points: [{ pointId: 'p1', lat: 39.101, lng: 117.101, detection: 'window' }],
-      startAt: '2026-11-27T15:00:00+08:00',
-      count: 1,
-      priority: 'normal',
-      run_id: 'c12ecf70-6f2f-4d1c-a9ce-08cd7758a479',
-      run_kind: 'one_off'
-    }, 0],
-    ['create', {
-      points: [{ pointId: 'p1', lat: 39.101, lng: 117.101, detection: 'window' }],
-      startAt: new Date(now + 1500).toISOString(),
-      count: 1,
-      priority: 'high',
-      run_id: 'f11506fd-8c90-4c95-b5d3-12667943c9f0'
-    }, 0],
     ['cancel', { taskId: 'gw-task-201' }, 0],
     ['cancel_pending', { run_id: 'f11506fd-8c90-4c95-b5d3-12667943c9f0' }, 0]
   ];
 
-  for (const [action, data, expectedQos] of cases) {
+  for (const [action, data, expectedQos] of nonCreateCases) {
     const encoded = encodeRequest(action, data, { requestId, timeoutMs, now });
-    const legacy = legacyEncode(action, data);
-    assert.equal(Buffer.compare(Buffer.from(encoded.json, 'utf8'), Buffer.from(legacy, 'utf8')), 0, `wire mismatch for ${action}`);
+    const expected = JSON.stringify({ ...data, requestId, action, expiresAt: now + timeoutMs });
+    assert.equal(encoded.json, expected, `wire mismatch for ${action}`);
     assert.equal(encoded.qos, expectedQos, `QoS mismatch for ${action}`);
     assert.equal(encoded.retain, false);
     assert.equal(qosForAction(action), expectedQos);
   }
 
+  // Create request converts pointId "x-y" -> point: [x, y] and unwraps detections/global_detections arrays to strings
+  const createInput = {
+    points: [
+      { pointId: '1-1', detections: ['window'] },
+      { pointId: '2-1', detections: ['window'] },
+      { pointId: '4-3', detections: [] }
+    ],
+    global_detections: ['leaves'],
+    startAt: '2026-12-08T07:17:01.873Z',
+    count: 1,
+    priority: 'normal',
+    taskId: 'agt_db9ed834e0c54e80be4738ab5060d2b0',
+    is_daily: false,
+    source_id: 'inspection-agent'
+  };
+  const encodedCreate = encodeRequest('create', createInput, { requestId, timeoutMs, now });
+  assert.equal(encodedCreate.qos, 0);
+  assert.equal(encodedCreate.retain, false);
+  assert.deepEqual(JSON.parse(encodedCreate.json), {
+    points: [
+      { point: [1, 1], detections: 'window' },
+      { point: [2, 1], detections: 'window' },
+      { point: [4, 3], detections: '' }
+    ],
+    global_detections: 'leaves',
+    startAt: '2026-12-08T07:17:01.873Z',
+    count: 1,
+    priority: 'normal',
+    taskId: 'agt_db9ed834e0c54e80be4738ab5060d2b0',
+    is_daily: false,
+    source_id: 'inspection-agent',
+    requestId,
+    action: 'create',
+    expiresAt: now + timeoutMs
+  });
+  // Input object must not be mutated in-place
+  assert.deepEqual(createInput.points[0], { pointId: '1-1', detections: ['window'] });
+  assert.deepEqual(createInput.global_detections, ['leaves']);
+
+  // Empty global_detections becomes ""
+  const emptyGlobal = encodeRequest('create', {
+    points: [{ pointId: '1-3', detections: [] }],
+    global_detections: [],
+    startAt: '2026-12-08T07:17:01.873Z',
+    count: 1,
+    priority: 'normal'
+  }, { requestId, timeoutMs, now });
+  assert.equal(emptyGlobal.payload.global_detections, '');
+  assert.deepEqual(emptyGlobal.payload.points, [{ point: [1, 3], detections: '' }]);
+
   // Scheduled create clamps expiresAt to planned startAt when earlier than now + timeoutMs
   const scheduled = encodeRequest('create', {
-    points: [{ pointId: 'p1', lat: 39.1, lng: 117.1, detection: 'window' }],
+    points: [{ pointId: '1-1', lat: 39.1, lng: 117.1, detections: ['window'] }],
     startAt: new Date(now + 1500).toISOString(),
     count: 1,
     priority: 'normal',
     run_id: 'f11506fd-8c90-4c95-b5d3-12667943c9f0'
   }, { requestId, timeoutMs, now });
   assert.equal(scheduled.expiresAt, now + 1500);
+  assert.deepEqual(scheduled.payload.points, [{ point: [1, 1], detections: 'window', lat: 39.1, lng: 117.1 }]);
 
   // One-off create ignores startAt clamping because run_kind === 'one_off'
   const oneOff = encodeRequest('create', {
-    points: [{ pointId: 'p1', lat: 39.1, lng: 117.1, detection: 'window' }],
+    points: [{ pointId: '1-1', lat: 39.1, lng: 117.1, detections: ['window'] }],
     startAt: new Date(now - 5000).toISOString(),
     count: 1,
     priority: 'normal',

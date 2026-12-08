@@ -82,13 +82,56 @@ export function qosForAction(action) {
   return MUTATION_ACTIONS.has(action) ? 0 : 1;
 }
 
+function formatWirePointId(value) {
+  if (Array.isArray(value)) return value;
+  if (typeof value === 'string') {
+    const match = /^(\d+)-(\d+)$/.exec(value.trim());
+    if (match) return [Number(match[1]), Number(match[2])];
+  }
+  return value;
+}
+
+function formatWireDetections(value) {
+  if (Array.isArray(value)) {
+    return value.filter(item => typeof item === 'string' && item.trim()).map(item => item.trim()).join(',');
+  }
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function formatCreatePoint(point) {
+  if (!point || typeof point !== 'object') return point;
+  const { pointId, point: existingPoint, detections, ...rest } = point;
+  const formatted = {};
+  if (existingPoint !== undefined) {
+    formatted.point = formatWirePointId(existingPoint);
+  } else if (pointId !== undefined) {
+    formatted.point = formatWirePointId(pointId);
+  }
+  if (detections !== undefined) {
+    formatted.detections = formatWireDetections(detections);
+  }
+  return { ...formatted, ...rest };
+}
+
+function formatCreateData(data) {
+  if (!data || typeof data !== 'object') return data;
+  const formatted = { ...data };
+  if (Array.isArray(data.points)) {
+    formatted.points = data.points.map(formatCreatePoint);
+  }
+  if ('global_detections' in data) {
+    formatted.global_detections = formatWireDetections(data.global_detections);
+  }
+  return formatted;
+}
+
 export function encodeRequest(action, data, { requestId = randomUUID(), timeoutMs = DEFAULT_REPLY_TIMEOUT_MS, now = Date.now() } = {}) {
   const legacyScheduled = action === 'create' && data?.run_id && data.run_kind !== 'one_off';
   const preDispatched = action === 'create' && data?.is_daily === false && Date.parse(data.startAt) > now;
   const planned = legacyScheduled || preDispatched ? Date.parse(data.startAt) : NaN;
   const expiresAt = Math.min(now + timeoutMs, Number.isFinite(planned) ? planned : Infinity);
-  // Preserve exact key order matching legacy backend/device.js wire format.
-  const payload = { ...data, requestId, action, expiresAt };
+  const wireData = action === 'create' ? formatCreateData(data) : data;
+  const payload = { ...wireData, requestId, action, expiresAt };
   return {
     requestId,
     action,

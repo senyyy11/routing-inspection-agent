@@ -57,9 +57,14 @@ function ScheduleForm({ catalog, deviceId, rule, siteTimeZone, onPreview, onClos
       Array.isArray(point.detections) ? point.detections.includes('window') : point.detection === 'window'
     )
   ));
-  const [detectLeaves, setDetectLeaves] = useState(() => Boolean(
-    config?.command?.global_detections?.includes('leaves')
-  ));
+  const enabledGlobalDefs = Object.values(catalog.detectionCatalog ?? {})
+    .filter(item => item && item.enabled !== false && item.scope === 'global');
+  const [globalDetection, setGlobalDetection] = useState(() => {
+    const existing = config?.command?.global_detections;
+    if (Array.isArray(existing) && existing.length) return existing[0];
+    if (typeof existing === 'string' && existing.trim()) return existing.trim().split(',')[0].trim();
+    return '';
+  });
   const [noEnd, setNoEnd] = useState(config?.timing.endsOn === null);
   const [hour, setHour] = useState(config ? String(config.timing.hour).padStart(2, '0') + ':' + String(config.timing.minute).padStart(2, '0') : '08:00');
   const [weekdays, setWeekdays] = useState(config?.timing.cron.split(' ').at(-1) ?? '*');
@@ -74,10 +79,10 @@ function ScheduleForm({ catalog, deviceId, rule, siteTimeZone, onPreview, onClos
         : { point: pointId };
     }) : undefined;
     const hasPerPointWindow = Boolean(pointParams?.some(item => item.detections?.length));
-    const globalDetections = detectLeaves ? ['leaves'] : [];
+    const globalDetections = globalDetection ? [globalDetection] : [];
     const selectedDetections = [
       ...(detectWindow ? ['window'] : []),
-      ...(detectLeaves ? ['leaves'] : [])
+      ...(globalDetection ? [globalDetection] : [])
     ];
     const detectionParams = editPoints
       ? (hasPerPointWindow
@@ -119,8 +124,15 @@ function ScheduleForm({ catalog, deviceId, rule, siteTimeZone, onPreview, onClos
     <fieldset>
       <legend>检测任务</legend>
       <label><input type="checkbox" checked={detectWindow} onChange={event => setDetectWindow(event.target.checked)} />点位开关窗检测（仅对支持点位生效）</label>
-      <label><input type="checkbox" checked={detectLeaves} onChange={event => setDetectLeaves(event.target.checked)} />全程落叶检测（全局任务）</label>
-      <small>火情检测默认全程开启，无需单独勾选；若均不勾选则执行常规巡检。</small>
+      <label>全局检测（单次最多选 1 项）
+        <select value={globalDetection} onChange={event => setGlobalDetection(event.target.value)}>
+          <option value="">无（仅默认火情）</option>
+          {(enabledGlobalDefs.length ? enabledGlobalDefs : [{ code: 'leaves', name: '落叶' }]).map(item => (
+            <option key={item.code} value={item.code}>{item.name}检测（全程）</option>
+          ))}
+        </select>
+      </label>
+      <small>火情检测默认全程开启，无需单独选择；全局检测单次巡检最多支持开启 1 项。</small>
     </fieldset>
     {rule && <label><input type="checkbox" checked={editPoints} onChange={event => setEditPoints(event.target.checked)} />改为手动指定点位</label>}
     {editPoints && <><fieldset><legend>巡检点位</legend>{catalog.points.filter(point => pointAvailableOn(point, targetDevice)
