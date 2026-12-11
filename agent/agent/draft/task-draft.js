@@ -56,8 +56,21 @@ export function pointDisplayWithRegion(point, requestedAreas = []) {
   return name;
 }
 
+function supportedDetectionsText(catalog) {
+  const defs = catalogDetectionDefs(catalog);
+  const enabledPointNames = Object.values(defs)
+    .filter(d => d.enabled !== false && d.scope === 'point')
+    .map(d => (/检测$|报警$/u.test(d.name) ? d.name : `${d.name}检测`));
+  const enabledGlobalNames = Object.values(defs)
+    .filter(d => d.enabled !== false && d.scope === 'global')
+    .map(d => `全程${/检测$|报警$/u.test(d.name) ? d.name : `${d.name}检测`}`);
+  const summary = [...enabledPointNames, ...enabledGlobalNames].join('、') || '常规巡检';
+  return `当前支持${summary}（火情检测默认全程开启）。`;
+}
+
 export function formatPointsWithRegionContext(points, requestedAreas = [], { includeCapabilities = false, defs = {} } = {}) {
   if (!points?.length) return '';
+  const hasEnabledGlobal = Object.values(defs).some(d => d.enabled !== false && d.scope === 'global');
   const groups = [];
   const byKey = new Map();
   for (const point of points) {
@@ -77,7 +90,7 @@ export function formatPointsWithRegionContext(points, requestedAreas = [], { inc
     const capLabel = includeCapabilities
       ? (caps.length
         ? `支持${caps.map(c => defs[c]?.name ?? c).join('、')}`
-        : '仅支持全局/常规巡检')
+        : (hasEnabledGlobal ? '仅支持全局/常规巡检' : '无点位级检测（仅常规巡检）'))
       : '';
     if (!group.region) {
       const base = names.join('、');
@@ -272,15 +285,16 @@ export function parseTaskDetectionsInput(input, catalog) {
     for (const tok of rawTokens) {
       const parsed = normalizeDetectionToken(tok, catalog);
       if (parsed.kind === 'detection' && parsed.def.enabled === false) {
+        const disabledLabel = /检测$|报警$/u.test(parsed.def.name) ? parsed.def.name : `${parsed.def.name}检测`;
         return {
           hasInput: true,
-          error: { code: 'UNSUPPORTED_DETECTION', detection: parsed.def.code, text: `${parsed.def.name}检测当前机器狗暂不支持，待设备侧开放后即可使用。` }
+          error: { code: 'UNSUPPORTED_DETECTION', detection: parsed.def.code, text: `${disabledLabel}当前机器狗暂不支持，待设备侧开放后即可使用。` }
         };
       }
       if (parsed.kind === 'unknown') {
         return {
           hasInput: true,
-          error: { code: 'UNSUPPORTED_DETECTION', detection: parsed.raw, text: `暂不支持「${parsed.raw}」检测。当前支持点位级开关窗检测、全程落叶检测（火情检测默认全程开启）。` }
+          error: { code: 'UNSUPPORTED_DETECTION', detection: parsed.raw, text: `暂不支持「${parsed.raw}」检测。${supportedDetectionsText(catalog)}` }
         };
       }
     }
@@ -358,15 +372,16 @@ export function parseTaskDetectionsInput(input, catalog) {
       return {
         code: 'UNSUPPORTED_DETECTION',
         detection: parsed.raw,
-        text: `暂不支持「${parsed.raw}」检测。当前支持点位级开关窗检测、全程落叶检测（火情检测默认全程开启）。`
+        text: `暂不支持「${parsed.raw}」检测。${supportedDetectionsText(catalog)}`
       };
     }
     const def = parsed.def;
     if (def.enabled === false) {
+      const disabledLabel = /检测$|报警$/u.test(def.name) ? def.name : `${def.name}检测`;
       return {
         code: 'UNSUPPORTED_DETECTION',
         detection: def.code,
-        text: `${def.name}检测当前机器狗暂不支持，待设备侧开放后即可使用。`
+        text: `${disabledLabel}当前机器狗暂不支持，待设备侧开放后即可使用。`
       };
     }
     if (def.scope === 'always_on') {
@@ -488,11 +503,12 @@ export function resolveTaskDetections(draft, locations, catalog) {
     }
     const def = parsed.def;
     if (def.enabled === false) {
+      const disabledLabel = /检测$|报警$/u.test(def.name) ? def.name : `${def.name}检测`;
       return {
         error: {
           code: 'UNSUPPORTED_DETECTION',
           detection: def.code,
-          text: `${def.name}检测当前机器狗暂不支持，待设备侧开放后即可使用。`
+          text: `${disabledLabel}当前机器狗暂不支持，待设备侧开放后即可使用。`
         }
       };
     }
@@ -651,6 +667,7 @@ export function resolveTaskDetections(draft, locations, catalog) {
   const assignedSets = locations.map(() => new Set());
   const overriddenIndices = new Set();
 
+  const hasEnabledGlobal = Object.values(defs).some(d => d.enabled !== false && d.scope === 'global');
   const recordMismatch = (loc, det) => {
     const caps = loc.capabilities ?? [];
     mismatches.push({
@@ -660,7 +677,7 @@ export function resolveTaskDetections(draft, locations, catalog) {
       regions: regionsOf(loc),
       matched_regions: loc.matched_regions,
       supportedIds: caps,
-      supportedLabel: caps.map(c => defs[c]?.name ?? catalog.detections?.[c] ?? c).join('、') || '仅支持全局检测',
+      supportedLabel: caps.map(c => defs[c]?.name ?? catalog.detections?.[c] ?? c).join('、') || (hasEnabledGlobal ? '仅支持全局检测' : '无点位级检测'),
       requestedId: det,
       requestedLabel: defs[det]?.name ?? catalog.detections?.[det] ?? det
     });
@@ -878,9 +895,9 @@ function formatTaskDetectionsValue(value, catalog) {
   for (const code of value.point_detections ?? []) parts.push(withDetectionSuffix(defs[code]?.name ?? code));
   if (!parts.length && value.point_plan && typeof value.point_plan === 'object') {
     const planCodes = [...new Set(Object.values(value.point_plan).flat())];
-    for (const code of planCodes) parts.push(`${defs[code]?.name ?? code}检测（逐点配置）`);
+    for (const code of planCodes) parts.push(`${withDetectionSuffix(defs[code]?.name ?? code)}（逐点配置）`);
   }
-  for (const code of value.global_detections ?? []) parts.push(`${defs[code]?.name ?? code}检测（全程）`);
+  for (const code of value.global_detections ?? []) parts.push(`${withDetectionSuffix(defs[code]?.name ?? code)}（全程）`);
   if (!parts.length) return '仅常规巡检（默认火情检测全程开启）';
   return `${parts.join(' + ')}（火情检测默认全程开启）`;
 }
@@ -1201,7 +1218,7 @@ export function draftPrompt(session, catalog, { countPrompt = true } = {}) {
   } else if (hasRegionNameMismatch) {
     taskDetectionsQuestion = `路线已确定：${routeSummary}，该路线点位不支持点位级检测，本次巡检要执行哪些检测任务？（${globalLimitNote}）`;
   } else {
-    taskDetectionsQuestion = `路线已确定${routeSummary ? `（${routeSummary}）` : ''}，该路线点位不支持点位级开关窗检测，本次巡检要执行哪些检测任务？（${globalLimitNote}）`;
+    taskDetectionsQuestion = `路线已确定${routeSummary ? `（${routeSummary}）` : ''}，该路线点位不支持点位级检测，本次巡检要执行哪些检测任务？（${globalLimitNote}）`;
   }
 
   let hint = '';
@@ -1293,25 +1310,34 @@ export function errorPrompt(session, errors, catalog, { prefix = '', locationCho
     const { mismatches } = error;
     const [first] = mismatches;
     const defs = catalogDetectionDefs(catalog);
+    const enabledGlobals = Object.values(defs).filter(d => d.enabled !== false && d.scope === 'global');
     const alternatives = Object.hasOwn(defs, first.requestedId)
       ? availablePoints(catalog.points, { deviceId }).filter(point => capabilitiesOf(point).includes(first.requestedId))
       : [];
     const reqLabel = /检测$|报警$/u.test(first.requestedLabel) ? first.requestedLabel : `${first.requestedLabel}检测`;
     const altRegions = [...new Set(alternatives.flatMap(regionsOf))].slice(0, 3);
     const altText = altRegions.length ? `（如 ${altRegions.join('、')}）` : '';
+    const fallbackHint = enabledGlobals.length
+      ? `${enabledGlobals.map(g => `${/检测$|报警$/u.test(g.name) ? g.name : `${g.name}检测`}（全程）`).join('、')}或仅常规巡检`
+      : '仅常规巡检';
     if (mismatches.length === 1) {
       lines.push(alternatives.length
-        ? `你可以改为落叶检测（全程）或仅常规巡检，或者改去支持${reqLabel}的点位${altText}，也可以为${deviceName}重新选择巡检路线。`
-        : `当前点位暂不支持${reqLabel}。你可以改为落叶检测（全程）或仅常规巡检，也可以为${deviceName}重新选择巡检路线。`);
+        ? `你可以改为${fallbackHint}，或者改去支持${reqLabel}的点位${altText}，也可以为${deviceName}重新选择巡检路线。`
+        : `当前点位暂不支持${reqLabel}。你可以改为${fallbackHint}，也可以为${deviceName}重新选择巡检路线。`);
     } else {
-      lines.push(`你可以改为落叶检测（全程）或仅常规巡检，或者改去支持${reqLabel}的点位${altText}。`);
+      lines.push(`你可以改为${fallbackHint}，或者改去支持${reqLabel}的点位${altText}。`);
     }
     if (alternatives.length) {
       slotOptions.push(routeOption(`改去支持${first.requestedLabel}的点位`,
         { selectors: [{ mode: 'all', filters: { detection: [first.requestedId] } }] }));
     }
+    for (const g of enabledGlobals) {
+      const gLabel = /检测$|报警$/u.test(g.name) ? g.name : `${g.name}检测`;
+      slotOptions.push(
+        detectionOption(`改为${gLabel}（全程）`, { point_detections: [], global_detections: [g.code], mode: 'explicit' })
+      );
+    }
     slotOptions.push(
-      detectionOption('改为落叶检测（全程）', { point_detections: [], global_detections: ['leaves'], mode: 'explicit' }),
       detectionOption('改为仅常规巡检（仅默认火情）', { point_detections: [], global_detections: [], mode: 'routine_only' }),
       ...defaultRouteOptions(catalog, routeOption),
       routeOption('选择区域', { editor: 'area' })

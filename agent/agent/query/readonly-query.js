@@ -167,6 +167,9 @@ export async function readQueries(queries, context, legacy) {
     }
     if (query.subject === 'device' && devices.length === 1 && resolved.status === 'ok') resolved.label = devices[0].name;
     if (query.subject === 'session' && supported.length === 1 && resolved.status === 'ok') resolved.label = entry.attributes[supported[0]].label;
+    if (query.subject === 'capability' && supported.length === 1 && supported[0] === 'detections' && resolved.status === 'ok') {
+      resolved.label = '当前检测能力配置';
+    }
     trace?.('query_reference', { query, status: resolved.status, selected: resolved.item?.id, candidates: resolved.choices?.map(option => option.item.id) ?? [] });
     const identifiers = [...tasks.flatMap(item => [item.id, item.taskId]), ...schedules.map(item => item.id), ...drafts.map(item => item.id),
       session.pending?.id, ...catalog.devices.map(item => item.id),
@@ -194,7 +197,9 @@ export async function readQueries(queries, context, legacy) {
       const value = typeof read === 'object' ? read : { value: read };
       if (value.status && value.status !== 'ok') result.status = value.status;
       if (value.as_of) result.as_of = value.as_of;
-      const label = query.subject === 'device' || query.subject === 'point' || (query.subject === 'session' && supported.length === 1) ? '' : reader.label;
+      const label = query.subject === 'device' || query.subject === 'point'
+        || (query.subject === 'session' && supported.length === 1)
+        || (query.subject === 'capability' && supported.length === 1 && attribute === 'detections') ? '' : reader.label;
       // The model reader validates provider identifiers separately from internal task/point identifiers.
       const display = query.subject === 'assistant' && attribute === 'model' ? value.value : safe(value.value);
       const item = { attribute, label, value: display, ...(value.note && { note: safe(value.note) }) };

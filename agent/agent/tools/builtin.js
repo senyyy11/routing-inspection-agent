@@ -275,6 +275,7 @@ export function registerBuiltinTools(registry, deps = {}) {
       const detectionLabels = catalog.detections ?? {};
       const target = resolveDevice(catalog, input.device, ctx?.session?.deviceId);
       let pts = availablePoints(catalog.points ?? [], { deviceId: target?.id, region: input.region });
+      const withDetectionSuffix = name => (/检测$|报警$/u.test(name) ? name : `${name}检测`);
       if (input.detection) {
         const wanted = String(input.detection).trim();
         const matchedDef = Object.values(defs).find(d => d.code === wanted || d.name === wanted || `${d.name}检测` === wanted);
@@ -286,7 +287,7 @@ export function registerBuiltinTools(registry, deps = {}) {
             regions: [],
             detections: [],
             points: [],
-            capabilityNote: `${matchedDef.name}检测当前机器狗暂不支持，待设备侧开放后即可使用。`
+            capabilityNote: `${withDetectionSuffix(matchedDef.name)}当前机器狗暂不支持，待设备侧开放后即可使用。`
           };
         }
         if (matchedDef && (matchedDef.scope === 'global' || matchedDef.scope === 'always_on')) {
@@ -298,6 +299,22 @@ export function registerBuiltinTools(registry, deps = {}) {
       }
       const regions = [...new Set(pts.flatMap(regionsOf))];
       const enabledDefs = Object.values(defs).filter(d => d.enabled !== false);
+      const pointDefs = enabledDefs.filter(d => d.scope === 'point');
+      const globalDefs = enabledDefs.filter(d => d.scope === 'global');
+      const alwaysOnDefs = enabledDefs.filter(d => d.scope === 'always_on');
+      const emptyPointCapLabel = globalDefs.length > 0 ? '无点位级检测（仅支持全局检测）' : '无点位级检测（仅常规巡检）';
+      const noteParts = [];
+      if (pointDefs.length) {
+        noteParts.push(`点位级检测支持${pointDefs.map(d => withDetectionSuffix(d.name ?? detectionLabels[d.code] ?? d.code)).join('、')}（仅在对应支持点位执行）`);
+      }
+      if (globalDefs.length) {
+        noteParts.push(`全局可选检测支持${globalDefs.map(d => withDetectionSuffix(d.name ?? detectionLabels[d.code] ?? d.code)).join('、')}（全程沿途）`);
+      } else {
+        noteParts.push('当前暂无额外启用的全局可选检测');
+      }
+      if (alwaysOnDefs.length) {
+        noteParts.push(`${alwaysOnDefs.map(d => withDetectionSuffix(d.name ?? detectionLabels[d.code] ?? d.code)).join('、')}为机器狗默认全程开启项`);
+      }
       const detections = enabledDefs.map(d => ({
         code: d.code,
         label: d.name ?? detectionLabels[d.code] ?? d.code,
@@ -319,7 +336,7 @@ export function registerBuiltinTools(registry, deps = {}) {
             region: ptRegions.join('、') || p.region || p.area || null,
             regions: ptRegions,
             capabilities: caps,
-            detection: caps.length ? caps.map(c => defs[c]?.name ?? detectionLabels[c] ?? c).join('、') : '仅支持全局检测',
+            detection: caps.length ? caps.map(c => defs[c]?.name ?? detectionLabels[c] ?? c).join('、') : emptyPointCapLabel,
             detectionCode: caps[0] ?? null,
             hasCoords: Boolean(
               (Number.isFinite(p.coords?.lat) && Number.isFinite(p.coords?.lng))
@@ -327,7 +344,7 @@ export function registerBuiltinTools(registry, deps = {}) {
             )
           };
         }),
-        capabilityNote: '点位级检测支持开关窗（仅部分楼宇点位）；全局可选检测支持落叶检测（全程沿途）；火情检测为机器狗默认全程开启项。'
+        capabilityNote: `${noteParts.join('；')}。`
       };
     }
   });

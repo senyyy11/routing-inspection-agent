@@ -189,7 +189,12 @@ test('registerBuiltinTools registers all 8 read + 2 draft tools and never writes
   assert.equal(pts.data.points.filter(p => p.capabilities.includes('window')).length, 6);
   assert.equal(pts.data.points.filter(p => p.capabilities.includes('leaves')).length, 2);
   assert.equal(pts.data.points.filter(p => p.capabilities.includes('parking')).length, 3);
+  const startPoint = pts.data.points.find(p => p.name === '001起点');
+  assert.equal(startPoint.detection, '无点位级检测（仅常规巡检）');
+  assert.match(pts.data.capabilityNote, /点位级检测支持窗户检测、落叶检测、车位检测/);
+  assert.match(pts.data.capabilityNote, /当前暂无额外启用的全局可选检测/);
   assert.match(pts.data.capabilityNote, /火情/);
+  assert.doesNotMatch(pts.data.capabilityNote, /全局可选检测支持落叶/);
 
   const allPts = await registry.execute('list_points', {}, ctx);
   assert.equal(allPts.ok, true);

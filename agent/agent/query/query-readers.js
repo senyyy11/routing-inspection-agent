@@ -13,6 +13,8 @@ const skills = points => points.filter(point => point.skill).map(point => `${poi
 const attr = (label, read) => ({ label, read });
 const scheduleRun = { ...scheduleRunLabels, dispatched: '已下发', unknown: '待核实' };
 
+const withDetectionSuffix = name => (/检测$|报警$/u.test(name) ? name : `${name}检测`);
+
 function taskDetectionsText(item, catalog) {
   const details = item.details ?? item.summary ?? {};
   const pts = details.locations ?? details.points ?? [];
@@ -24,7 +26,7 @@ function taskDetectionsText(item, catalog) {
   const globalLabels = Array.isArray(details.globalDetectionLabels) && details.globalDetectionLabels.length
     ? details.globalDetectionLabels
     : [
-      ...globalCodes.map(c => `${defs[c]?.name ?? catalog?.detections?.[c] ?? c}检测（全程）`),
+      ...globalCodes.map(c => `${withDetectionSuffix(defs[c]?.name ?? catalog?.detections?.[c] ?? c)}（全程）`),
       ...(defs.fire?.enabled !== false ? ['火情检测（默认全程开启）'] : [])
     ];
   const parts = [];
@@ -35,8 +37,8 @@ function taskDetectionsText(item, catalog) {
 
 function capabilitySummaryNote(catalog) {
   const defs = catalogDetectionDefs(catalog);
-  const globalOpts = Object.values(defs).filter(d => d.enabled !== false && d.scope === 'global').map(d => `${d.name}检测（全程）`);
-  const alwaysOn = Object.values(defs).filter(d => d.enabled !== false && d.scope === 'always_on').map(d => `${d.name}检测（默认全程开启）`);
+  const globalOpts = Object.values(defs).filter(d => d.enabled !== false && d.scope === 'global').map(d => `${withDetectionSuffix(d.name)}（全程）`);
+  const alwaysOn = Object.values(defs).filter(d => d.enabled !== false && d.scope === 'always_on').map(d => `${withDetectionSuffix(d.name)}（默认全程开启）`);
   const parts = [];
   if (globalOpts.length) parts.push(`全局可选能力：${globalOpts.join('、')}`);
   if (alwaysOn.length) parts.push(`默认全程开启：${alwaysOn.join('、')}`);
@@ -112,11 +114,12 @@ const deviceRead = (label, read, action = 'device_status') => attr(label, async 
 
 const pointLine = (point, catalog) => {
   const defs = catalogDetectionDefs(catalog);
+  const hasEnabledGlobal = Object.values(defs).some(d => d.enabled !== false && d.scope === 'global');
   const regions = regionsOf(point).join('、') || point.region || point.area || '';
   const caps = capabilitiesOf(point);
   const capText = caps.length
     ? caps.map(c => defs[c]?.name ?? catalog.detections?.[c] ?? c).join('、')
-    : '仅支持全局检测';
+    : (hasEnabledGlobal ? '无点位级检测（仅支持全局检测）' : '无点位级检测（仅常规巡检）');
   return `${point.name}（${[point.number, regions].filter(Boolean).join('，')}） · ${capText}`;
 };
 
@@ -286,7 +289,27 @@ export const queryRegistry = {
     })
   } },
   capability: { label: '我可以', attributes: {
-    skills: attr('', c => Object.values(c.catalog.skills ?? { inspection: inspectionSkill }).map(skill => skill.name).join('、'))
+    skills: attr('', c => Object.values(c.catalog.skills ?? { inspection: inspectionSkill }).map(skill => skill.name).join('、')),
+    detections: attr('检测能力', c => {
+      const defs = catalogDetectionDefs(c.catalog);
+      const enabled = Object.values(defs).filter(d => d.enabled !== false);
+      const labelOf = d => withDetectionSuffix(d.name ?? c.catalog.detections?.[d.code] ?? d.code);
+      const pointList = enabled.filter(d => d.scope === 'point').map(labelOf);
+      const globalList = enabled.filter(d => d.scope === 'global').map(labelOf);
+      const alwaysOnList = enabled.filter(d => d.scope === 'always_on').map(labelOf);
+      const parts = [
+        pointList.length
+          ? `点位级检测能力：${pointList.join('、')}（按点位支持能力启用）`
+          : '点位级检测能力：当前暂无已启用的点位级检测能力',
+        globalList.length
+          ? `全局可选检测能力：${globalList.join('、')}（全程沿途，单次最多开启 1 项）`
+          : '全局可选检测能力：当前暂无已启用的全局可选检测能力（已保留全局能力扩展位）'
+      ];
+      if (alwaysOnList.length) {
+        parts.push(`默认全程开启：${alwaysOnList.join('、')}（无论是否指定均默认执行）`);
+      }
+      return parts.join('；');
+    })
   } },
   session: { label: '当前会话', attributes: {
     scope_area: attr('当前选定区域', c => {

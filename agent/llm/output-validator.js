@@ -16,7 +16,7 @@ export const querySchema = {
   point: ['list', 'detail'],
   schedule: ['list', 'next_run', 'last_run', 'route', 'status'],
   assistant: ['model'],
-  capability: ['skills'],
+  capability: ['skills', 'detections'],
   session: ['scope_area', 'target_device']
 };
 

@@ -1,14 +1,11 @@
 const DETECTION_LABELS = {
-  window: '开关窗',
-  leaves: '落叶',
-  fire: '火情',
-  illegal_parking: '车辆违停'
+  window: '窗户检测',
+  leaves: '落叶检测',
+  parking: '车位检测',
+  fire: '火情检测'
 };
 
-const GLOBAL_DETECTION_LABELS = {
-  leaves: '落叶检测（全程）',
-  illegal_parking: '车辆违停检测（全程）'
-};
+const GLOBAL_DETECTION_LABELS = {};
 
 export function formatGlobalDetections(details = {}) {
   if (typeof details.globalDetectionLabels === 'string' && details.globalDetectionLabels.trim()) {

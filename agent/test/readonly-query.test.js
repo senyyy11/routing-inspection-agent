@@ -218,3 +218,35 @@ test('offline multi-attribute device queries merge duplicate unavailable notices
   assert.equal(mixed.text, '设备：一号狗：状态、电量未确认（未取得回执）。暂时无法联系设备，无法确认当前状态。最后一次确认于 16:12：正在充电（可能不是最新）\n二号狗：空闲；电量 72%。');
   assert.equal(mixed.text.match(/暂时无法联系设备/g).length, 1);
 });
+
+test('capability.detections dynamically reports point, optional global, and always-on capabilities without duplicate suffixes', async () => {
+  // 1. Default catalog (window/leaves/parking = point, fire = always_on, 0 optional global)
+  const current = await readQueries([query('capability', 'detections')], {
+    session: { deviceId: 'dog-001' }, catalog, tools: {}
+  });
+  assert.match(current.text, /当前检测能力配置：/);
+  assert.match(current.text, /点位级检测能力：窗户检测、落叶检测、车位检测/);
+  assert.match(current.text, /全局可选检测能力：当前暂无已启用的全局可选检测能力/);
+  assert.match(current.text, /默认全程开启：火情检测/);
+  assert.doesNotMatch(current.text, /检测检测/);
+
+  // 2. Custom catalog with an enabled global detection dynamically lists it
+  const withGlobal = {
+    ...catalog,
+    detectionCatalog: {
+      ...catalog.detectionCatalog,
+      smoke: { code: 'smoke', name: '烟雾', scope: 'global', enabled: true, defaultOn: false }
+    }
+  };
+  const extended = await readQueries([query('capability', 'detections')], {
+    session: { deviceId: 'dog-001' }, catalog: withGlobal, tools: {}
+  });
+  assert.match(extended.text, /全局可选检测能力：烟雾检测（全程沿途，单次最多开启 1 项）/);
+  assert.doesNotMatch(extended.text, /检测检测/);
+
+  // 3. capability.skills still reports skills cleanly
+  const skillsRes = await readQueries([query('capability', 'skills')], {
+    session: { deviceId: 'dog-001' }, catalog, tools: {}
+  });
+  assert.equal(skillsRes.text, '我可以：巡检。');
+});
