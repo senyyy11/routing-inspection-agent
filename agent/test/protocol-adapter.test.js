@@ -143,14 +143,15 @@ test('encodeRequest serializes wire format cleanly, transforms create payload fo
     assert.equal(qosForAction(action), expectedQos);
   }
 
-  // Create request converts pointId "x-y" -> point: [x, y] and unwraps detections/global_detections arrays to strings
+  // Create request converts lat/lng coords -> point: [lng, lat] (stripping lat/lng/pointId)
+  // and unwraps detections/global_detections arrays to strings
   const createInput = {
     points: [
-      { pointId: '1-1', detections: ['window'] },
-      { pointId: '2-1', detections: ['window'] },
-      { pointId: '4-3', detections: [] }
+      { pointId: 'pt-window-001', lng: 117.223005, lat: 39.085699, detections: ['window'] },
+      { pointId: 'pt-leaves-001', lng: 117.221985, lat: 39.085628, detections: ['leaves'] },
+      { pointId: 'pt-parking-001', lng: 117.223393, lat: 39.085442, detections: [] }
     ],
-    global_detections: ['leaves'],
+    global_detections: [],
     startAt: '2026-12-08T07:17:01.873Z',
     count: 1,
     priority: 'normal',
@@ -163,11 +164,11 @@ test('encodeRequest serializes wire format cleanly, transforms create payload fo
   assert.equal(encodedCreate.retain, false);
   assert.deepEqual(JSON.parse(encodedCreate.json), {
     points: [
-      { point: [1, 1], detections: 'window' },
-      { point: [2, 1], detections: 'window' },
-      { point: [4, 3], detections: '' }
+      { point: [117.223005, 39.085699], detections: 'window' },
+      { point: [117.221985, 39.085628], detections: 'leaves' },
+      { point: [117.223393, 39.085442], detections: '' }
     ],
-    global_detections: 'leaves',
+    global_detections: '',
     startAt: '2026-12-08T07:17:01.873Z',
     count: 1,
     priority: 'normal',
@@ -178,35 +179,44 @@ test('encodeRequest serializes wire format cleanly, transforms create payload fo
     action: 'create',
     expiresAt: now + timeoutMs
   });
+  // Wire points must not leak separate lat/lng/pointId fields
+  for (const pt of encodedCreate.payload.points) {
+    assert.equal('lat' in pt, false);
+    assert.equal('lng' in pt, false);
+    assert.equal('pointId' in pt, false);
+  }
   // Input object must not be mutated in-place
-  assert.deepEqual(createInput.points[0], { pointId: '1-1', detections: ['window'] });
-  assert.deepEqual(createInput.global_detections, ['leaves']);
+  assert.deepEqual(createInput.points[0], { pointId: 'pt-window-001', lng: 117.223005, lat: 39.085699, detections: ['window'] });
+  assert.deepEqual(createInput.global_detections, []);
 
-  // Empty global_detections becomes ""
-  const emptyGlobal = encodeRequest('create', {
-    points: [{ pointId: '1-3', detections: [] }],
-    global_detections: [],
+  // Future global capability string is preserved cleanly when global_detections is non-empty
+  const withGlobal = encodeRequest('create', {
+    points: [{ pointId: 'pt-parking-002', lng: 117.223395, lat: 39.085530, detections: ['parking'] }],
+    global_detections: ['thermal'],
     startAt: '2026-12-08T07:17:01.873Z',
     count: 1,
     priority: 'normal'
   }, { requestId, timeoutMs, now });
-  assert.equal(emptyGlobal.payload.global_detections, '');
-  assert.deepEqual(emptyGlobal.payload.points, [{ point: [1, 3], detections: '' }]);
+  assert.equal(withGlobal.payload.global_detections, 'thermal');
+  assert.deepEqual(withGlobal.payload.points, [{ point: [117.223395, 39.085530], detections: 'parking' }]);
 
   // Scheduled create clamps expiresAt to planned startAt when earlier than now + timeoutMs
   const scheduled = encodeRequest('create', {
-    points: [{ pointId: '1-1', lat: 39.1, lng: 117.1, detections: ['window'] }],
+    points: [{ pointId: 'pt-window-001', lat: 39.085699, lng: 117.223005, detections: ['window'] }],
+    global_detections: [],
     startAt: new Date(now + 1500).toISOString(),
     count: 1,
     priority: 'normal',
     run_id: 'f11506fd-8c90-4c95-b5d3-12667943c9f0'
   }, { requestId, timeoutMs, now });
   assert.equal(scheduled.expiresAt, now + 1500);
-  assert.deepEqual(scheduled.payload.points, [{ point: [1, 1], detections: 'window', lat: 39.1, lng: 117.1 }]);
+  assert.deepEqual(scheduled.payload.points, [{ point: [117.223005, 39.085699], detections: 'window' }]);
+  assert.equal(scheduled.payload.global_detections, '');
 
   // One-off create ignores startAt clamping because run_kind === 'one_off'
   const oneOff = encodeRequest('create', {
-    points: [{ pointId: '1-1', lat: 39.1, lng: 117.1, detections: ['window'] }],
+    points: [{ pointId: 'pt-window-001', lat: 39.085699, lng: 117.223005, detections: ['window'] }],
+    global_detections: [],
     startAt: new Date(now - 5000).toISOString(),
     count: 1,
     priority: 'normal',
@@ -214,6 +224,7 @@ test('encodeRequest serializes wire format cleanly, transforms create payload fo
     run_kind: 'one_off'
   }, { requestId, timeoutMs, now });
   assert.equal(oneOff.expiresAt, now + timeoutMs);
+  assert.deepEqual(oneOff.payload.points, [{ point: [117.223005, 39.085699], detections: 'window' }]);
 });
 
 test('createProtocolAdapter declares 8 supported actions and rejects 4 reserved Task 2 actions without sending', async () => {
@@ -346,7 +357,8 @@ test('openMqttV1Device executes all 8 actions, 2 event channels, QoS/retain rule
     assert.equal((await v1Adapter.status('dog-001')).state, 'idle');
 
     const oneOffCmd = {
-      points: [{ pointId: 'p1', lat: 39.101, lng: 117.101, detection: 'window' }],
+      points: [{ pointId: 'pt-window-001', lat: 39.085699, lng: 117.223005, detections: ['window'] }],
+      global_detections: [],
       startAt: '2026-11-27T15:00:00+08:00',
       count: 1,
       priority: 'normal',
@@ -395,6 +407,8 @@ test('openMqttV1Device executes all 8 actions, 2 event channels, QoS/retain rule
       if (action === 'create') {
         assert.equal(parsed.run_id, oneOffCmd.run_id);
         assert.equal(parsed.run_kind, 'one_off');
+        assert.deepEqual(parsed.points, [{ point: [117.223005, 39.085699], detections: 'window' }]);
+        assert.equal(parsed.global_detections, '');
       }
       if (action === 'images') assert.equal(parsed.limit, 3);
     }
@@ -542,7 +556,8 @@ test('v1.2 protocol supports taskId-only create/status(limit+executions)/cancel(
       taskId,
       is_daily: true,
       source_id: 'inspection-agent',
-      points: [{ pointId: 'p1', lat: 39.101, lng: 117.101, detection: 'window' }],
+      points: [{ pointId: 'pt-window-001', lat: 39.085699, lng: 117.223005, detections: ['window'] }],
+      global_detections: [],
       startAt: '2026-12-01T08:00:00+08:00',
       count: 1,
       priority: 'normal'

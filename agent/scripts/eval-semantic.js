@@ -13,28 +13,27 @@ const defaultFixture = new URL('../test/fixtures/p2-semantic-cases.json', import
 
 // Deterministic domain-concept mock embedder for offline vector-hybrid evaluation.
 const CONCEPT_PATTERNS = [
-  /105号楼南侧西|105南侧西|105西南|1-1/u,
-  /105号楼南侧中|105南侧中|105正南|2-1/u,
-  /105号楼南侧东|105南侧东|105东南|3-1/u,
-  /105号楼北侧东|105北侧东|105东北|4-1/u,
-  /105号楼北侧中|105北侧中|105正北|5-1/u,
-  /105号楼北侧西|105北侧西|105西北|6-1/u,
-  /106号楼北侧西|106北侧西|106西北|1-2/u,
-  /106号楼北侧中|106北侧中|106正北|2-2/u,
-  /106号楼北侧东|106北侧东|106东北|3-2/u,
-  /咖啡|拿铁|喝咖啡|咖啡厅|咖啡店|咖啡馆|1-3/u,
-  /过道|篮球场过道|喷泉过道|通道|2-3/u,
-  /国旗杆|旗杆|3-3/u,
-  /东门|东边出入口|东侧出入口|东边大门|4-3/u,
-  /北门|北边出入口|北侧出入口|北边大门|5-3/u,
-  /105号楼|105楼/u,
-  /106号楼|106楼/u,
-  /篮球场/u,
-  /喷泉/u,
-  /窗|开关窗|window/u,
-  /叶|落叶|树叶|leaves/u,
-  /火|明火|起火|火苗|火情|fire/u,
-  /违停|车辆违停|乱停车|违规停车|illegal_parking/u,
+  /001起点|1号起点|一号起点|起点|起始点|wp-001/u,
+  /巡检点001-窗户|001窗户|001-窗户|1号窗户|一号窗户|窗户001|pt-window-001/u,
+  /巡检点002-窗户|002窗户|002-窗户|2号窗户|二号窗户|窗户002|pt-window-002/u,
+  /巡检点003-窗户|003窗户|003-窗户|3号窗户|三号窗户|窗户003|pt-window-003/u,
+  /002途径点|途径点002|2号途径点|二号途径点|wp-002/u,
+  /巡检点001-落叶|巡检点001-枯叶|001落叶|001-落叶|001枯叶|001-枯叶|1号落叶|一号落叶|1号枯叶|落叶001|树叶堆积|pt-leaves-001/u,
+  /巡检点002-落叶|巡检点002-枯叶|002落叶|002-落叶|002枯叶|002-枯叶|2号落叶|二号落叶|2号枯叶|落叶002|pt-leaves-002/u,
+  /003途径点|途径点003|3号途径点|三号途径点|wp-003/u,
+  /巡检点004-窗户|004窗户|004-窗户|4号窗户|四号窗户|窗户004|pt-window-004/u,
+  /巡检点005-窗户|005窗户|005-窗户|5号窗户|五号窗户|窗户005|pt-window-005/u,
+  /巡检点006-窗户|006窗户|006-窗户|6号窗户|六号窗户|窗户006|pt-window-006/u,
+  /004途径点|途径点004|4号途径点|四号途径点|wp-004/u,
+  /巡检点001-车位|001车位|001-车位|1号车位|一号车位|1号停车位|车位001|pt-parking-001/u,
+  /巡检点002-车位|002车位|002-车位|2号车位|二号车位|2号停车位|车位002|pt-parking-002/u,
+  /巡检点003-车位|003车位|003-车位|3号车位|三号车位|3号停车位|车位003|pt-parking-003/u,
+  /默认区域1/u,
+  /默认路线|默认路线1|常规路线|default_1/u,
+  /窗|开关窗|窗户检测|window/u,
+  /叶|落叶|枯叶|树叶|落叶检测|leaves/u,
+  /车位|停车位|空车位|车位检测|parking/u,
+  /火|明火|起火|火苗|火情|火情检测|fire/u,
   /去|派|巡检|巡逻|巡查|巡一下|转一圈|看一眼|检查|下发|执行/u,
   /状态|闲着|忙|电量|剩多少电|进度|在干嘛|跑什么|告警|报警|有哪些|定时规则|查询|查一下|看看|瞅瞅/u,
   /电量|多少电|剩多少电|电池|battery/u,
@@ -46,6 +45,11 @@ const CONCEPT_PATTERNS = [
   /只看|只查|先查|告诉我/u
 ];
 
+const PATROL_IDX = 21;
+const QUERY_IDX = 22;
+const CANCEL_IDX = 25;
+const SCHEDULE_IDX = 26;
+
 export function createMockVectorFetch(dims = 48) {
   function encode(text) {
     const vec = new Float32Array(dims);
@@ -56,8 +60,8 @@ export function createMockVectorFetch(dims = 48) {
       if (pattern.test(str)) {
         let weight = 2.5;
         // Suppress action/cancel/schedule concept weights when explicitly negated in a query sentence.
-        if (hasNegation && hasOnlyQuery && (idx === 22 || idx === 26 || idx === 27)) weight = 0.0;
-        if (hasNegation && hasOnlyQuery && idx === 23) weight = 4.0;
+        if (hasNegation && hasOnlyQuery && (idx === PATROL_IDX || idx === CANCEL_IDX || idx === SCHEDULE_IDX)) weight = 0.0;
+        if (hasNegation && hasOnlyQuery && idx === QUERY_IDX) weight = 4.0;
         vec[idx] += weight;
       }
     });

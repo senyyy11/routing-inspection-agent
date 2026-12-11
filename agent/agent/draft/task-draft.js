@@ -175,17 +175,23 @@ const DETECTION_SYNONYMS = {
   落叶检测: 'leaves',
   查落叶: 'leaves',
   树叶: 'leaves',
+  枯叶: 'leaves',
+  枯叶检测: 'leaves',
+  枯叶检测A: 'leaves',
+  枯叶检测a: 'leaves',
+  查枯叶: 'leaves',
+  车位: 'parking',
+  车位检测: 'parking',
+  查车位: 'parking',
+  停车位: 'parking',
   火情: 'fire',
   火情检测: 'fire',
   查火情: 'fire',
   火灾: 'fire',
-  明火: 'fire',
-  车辆违停: 'illegal_parking',
-  车辆违停检测: 'illegal_parking',
-  违停: 'illegal_parking',
-  违停检测: 'illegal_parking',
-  乱停车: 'illegal_parking'
+  明火: 'fire'
 };
+
+const withDetectionSuffix = name => (/检测$|报警$/u.test(name) ? name : `${name}检测`);
 
 export function normalizeDetectionToken(raw, catalog) {
   if (typeof raw !== 'string') return { kind: 'unknown', raw: String(raw ?? '') };
@@ -465,11 +471,18 @@ export function resolveTaskDetections(draft, locations, catalog) {
     if (parsed.kind === 'empty') return { kind: 'empty' };
     if (parsed.kind === 'routine') return { kind: 'routine' };
     if (parsed.kind === 'unknown') {
+      const enabledPointNames = Object.values(defs)
+        .filter(d => d.enabled !== false && d.scope === 'point')
+        .map(d => withDetectionSuffix(d.name));
+      const enabledGlobalNames = Object.values(defs)
+        .filter(d => d.enabled !== false && d.scope === 'global')
+        .map(d => `全程${withDetectionSuffix(d.name)}`);
+      const supportedSummary = [...enabledPointNames, ...enabledGlobalNames].join('、') || '常规巡检';
       return {
         error: {
           code: 'UNSUPPORTED_DETECTION',
           detection: parsed.raw,
-          text: `暂不支持「${parsed.raw}」检测。当前支持点位级开关窗检测、全程落叶检测（火情检测默认全程开启）。`
+          text: `暂不支持「${parsed.raw}」检测。当前支持${supportedSummary}（火情检测默认全程开启）。`
         }
       };
     }
@@ -704,11 +717,11 @@ export function resolveTaskDetections(draft, locations, catalog) {
   }
 
   if (mismatches.length) {
-    const withSuffix = label => /检测$|报警$/u.test(label) ? label : `${label}检测`;
+    const withSuffix = withDetectionSuffix;
     let summary;
     if (mismatches.length === 1) {
       const first = mismatches[0];
-      summary = `${first.displayName}暂不支持${withSuffix(first.requestedLabel)}（该点位${first.supportedIds.length ? `仅支持${withSuffix(first.supportedLabel)}` : '不支持点位级检测，仅支持落叶等全局检测或常规巡检'}）。`;
+      summary = `${first.displayName}暂不支持${withSuffix(first.requestedLabel)}（该点位${first.supportedIds.length ? `仅支持${withSuffix(first.supportedLabel)}` : '不支持点位级检测，仅支持常规巡检'}）。`;
     } else {
       const uniqueReq = [...new Set(mismatches.map(item => withSuffix(item.requestedLabel)))];
       const mismatchedLocs = [];
@@ -720,7 +733,7 @@ export function resolveTaskDetections(draft, locations, catalog) {
         if (loc) mismatchedLocs.push(loc);
       }
       const groupedText = formatPointsWithRegionContext(mismatchedLocs, requestedAreas, { includeCapabilities: false, defs });
-      summary = `${groupedText}暂不支持${uniqueReq.length === 1 ? uniqueReq[0] : '指定的点位检测项'}（仅支持全局检测或常规巡检）。`;
+      summary = `${groupedText}暂不支持${uniqueReq.length === 1 ? uniqueReq[0] : '指定的点位检测项'}（仅支持常规巡检）。`;
     }
     return {
       error: {
@@ -763,10 +776,11 @@ export function resolveTaskDetections(draft, locations, catalog) {
       text: `${skippedDesc}不支持${detLabel}，已按点位能力设为常规巡检（仅支持${detLabel}的点位执行${detLabel}，如需单独调整某站检测项可直接说明）。`
     });
   }
-  if (globalDetections.includes('leaves') && (globalRequestedAtPoint || locations.length === 1)) {
+  if (globalDetections.length && (globalRequestedAtPoint || locations.length === 1)) {
+    const namesText = globalDetections.map(code => withDetectionSuffix(defs[code]?.name ?? catalog.detections?.[code] ?? code)).join('、');
     notices.push({
       code: 'GLOBAL_DETECTION_SCOPE',
-      text: '落叶检测为全局任务，不支持仅在单个点位执行；本次任务全程沿途都会进行落叶检测。'
+      text: `${namesText}为全局任务，不支持仅在单个点位执行；本次任务全程沿途都会进行${namesText}。`
     });
   }
   if (fireMentioned) {
@@ -784,7 +798,7 @@ export function resolveTaskDetections(draft, locations, catalog) {
   }
 
   const globalDetectionLabels = [
-    ...globalDetections.map(code => `${defs[code]?.name ?? catalog.detections?.[code] ?? code}检测（全程）`),
+    ...globalDetections.map(code => `${withDetectionSuffix(defs[code]?.name ?? catalog.detections?.[code] ?? code)}（全程）`),
     ...(defs.fire?.enabled !== false ? ['火情检测（默认全程开启）'] : [])
   ];
 
@@ -815,17 +829,14 @@ function detectionSlotOptions(routePoints, catalog, optionFn) {
     const [gl] = enabledGlobalDefs;
     const ptSuffix = isMixedPointRoute ? '（支持点位）' : '';
     return [
-      optionFn(`${pt.name}检测${ptSuffix}`, { point_detections: [pt.code], global_detections: [], mode: 'explicit' }),
-      optionFn(`${gl.name}检测（全程）`, { point_detections: [], global_detections: [gl.code], mode: 'explicit' }),
-      optionFn(`${pt.name} + ${gl.name}检测`, { point_detections: [pt.code], global_detections: [gl.code], mode: 'explicit' }),
+      optionFn(`${withDetectionSuffix(pt.name)}${ptSuffix}`, { point_detections: [pt.code], global_detections: [], mode: 'explicit' }),
+      optionFn(`${withDetectionSuffix(gl.name)}（全程）`, { point_detections: [], global_detections: [gl.code], mode: 'explicit' }),
+      optionFn(`${pt.name.replace(/检测$/u, '')} + ${withDetectionSuffix(gl.name)}`, { point_detections: [pt.code], global_detections: [gl.code], mode: 'explicit' }),
       optionFn('仅常规巡检（仅默认火情）', { point_detections: [], global_detections: [], mode: 'routine_only' })
     ];
   }
 
   const options = [];
-  for (const pt of supportedPointDefs) {
-    options.push(optionFn(`${pt.name}检测（支持点位）`, { point_detections: [pt.code], global_detections: [], mode: 'explicit' }));
-  }
   if (supportedPointDefs.length > 1) {
     options.push(optionFn('按各点位能力全部执行', {
       point_detections: supportedPointDefs.map(d => d.code),
@@ -833,8 +844,12 @@ function detectionSlotOptions(routePoints, catalog, optionFn) {
       mode: 'explicit'
     }));
   }
+  for (const pt of supportedPointDefs) {
+    const ptSuffix = isMixedPointRoute ? '（支持点位）' : '';
+    options.push(optionFn(`${withDetectionSuffix(pt.name)}${ptSuffix}`, { point_detections: [pt.code], global_detections: [], mode: 'explicit' }));
+  }
   for (const gl of enabledGlobalDefs) {
-    options.push(optionFn(`${gl.name}检测（全程）`, { point_detections: [], global_detections: [gl.code], mode: 'explicit' }));
+    options.push(optionFn(`${withDetectionSuffix(gl.name)}（全程）`, { point_detections: [], global_detections: [gl.code], mode: 'explicit' }));
   }
   options.push(optionFn('仅常规巡检（仅默认火情）', { point_detections: [], global_detections: [], mode: 'routine_only' }));
   return options;
@@ -842,8 +857,6 @@ function detectionSlotOptions(routePoints, catalog, optionFn) {
 
 function defaultRouteLabel(route) {
   const count = route.pointCount ?? route.points?.length ?? 0;
-  if (route.id === 'default_1') return `${route.name}（105号楼 ${count}个点）`;
-  if (route.id === 'default_2') return `${route.name}（106号楼北侧 + 105号楼北侧 ${count}个点）`;
   if (route.description) return count ? `${route.name}（${route.description} ${count}个点）` : `${route.name}（${route.description}）`;
   return count ? `${route.name}（${count}个点）` : route.name;
 }
@@ -862,7 +875,7 @@ function formatTaskDetectionsValue(value, catalog) {
   if (!value) return '尚未指定';
   const defs = catalogDetectionDefs(catalog);
   const parts = [];
-  for (const code of value.point_detections ?? []) parts.push(`${defs[code]?.name ?? code}检测`);
+  for (const code of value.point_detections ?? []) parts.push(withDetectionSuffix(defs[code]?.name ?? code));
   if (!parts.length && value.point_plan && typeof value.point_plan === 'object') {
     const planCodes = [...new Set(Object.values(value.point_plan).flat())];
     for (const code of planCodes) parts.push(`${defs[code]?.name ?? code}检测（逐点配置）`);
@@ -1018,7 +1031,7 @@ const DEFAULT_HINTS = {
   task_detections: '仅常规巡检（仅默认火情）',
   execute_at: '立即执行',
   target_device: '当前会话设备',
-  default_route: '默认路线1',
+  default_route: '默认路线',
   point_region: '整个区域',
   'recurrence.startsOn': '从今天起生效',
   'recurrence.endsOn': '长期有效（直到手动取消）'
@@ -1362,6 +1375,7 @@ export function mergeTaskDraft(session, input, catalog, { focus, messageId, uiSc
   }
   const draft = session.taskDraft;
   if (!draft.slots.task_detections) draft.slots.task_detections = empty();
+  const previousDeviceId = draft.slots.target_device?.state === 'filled' ? draft.slots.target_device.value?.id ?? null : null;
   const before = draftValues(session);
   const errors = [];
   const put = (name, value, source = 'explicit') => {
@@ -1555,6 +1569,17 @@ export function mergeTaskDraft(session, input, catalog, { focus, messageId, uiSc
           resetClarifyPrompt(draft, 'task_detections');
           clearDefaultNotice(session, 'task_detections');
         }
+      } else if (!parsedDetections.error && !parsedDetections.clear
+        && change.route?.selectors?.length === 1 && change.route.selectors[0]?.mode === 'default_route'
+        && Array.isArray(materialized) && materialized.length > 0) {
+        // Default route without an explicit detection filter runs each stop's own configured point capability.
+        const pointById = new Map(catalog.points.map(point => [point.point_id ?? point.id, point]));
+        const routeCaps = [...new Set(materialized.flatMap(id => capabilitiesOf(pointById.get(id))))];
+        put('task_detections', routeCaps.length
+          ? { point_detections: routeCaps, global_detections: [], mode: 'explicit' }
+          : { point_detections: [], global_detections: [], mode: 'routine_only' }, 'default');
+        resetClarifyPrompt(draft, 'task_detections');
+        clearDefaultNotice(session, 'task_detections');
       } else if ((!unchangedPoints && replacingRoute) || parsedDetections.clear) {
         draft.slots.task_detections = empty();
         resetClarifyPrompt(draft, 'task_detections');
@@ -1639,6 +1664,9 @@ export function mergeTaskDraft(session, input, catalog, { focus, messageId, uiSc
   if (messageId) for (const field of ['count', 'detection', 'detections', 'global_detections']) {
     if (Object.hasOwn(input, field)) session.draftSources = { ...session.draftSources, [field]: messageId };
   }
-  if (changed && previous && input.mode !== 'new' && selection?.devices?.[0]) prefix = `已改为${selection.devices[0].name}。`;
+  const nextDevice = selection?.devices?.[0];
+  if (changed && previous && input.mode !== 'new' && source !== 'conversation_default' && nextDevice && nextDevice.id !== previousDeviceId) {
+    prefix = `已改为${nextDevice.name}。`;
+  }
   return { draft, errors, prefix, routeFailure, changed };
 }

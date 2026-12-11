@@ -28,7 +28,7 @@ function makeSession(preset) {
     base.tasks = [{
       id: 'local-task-1', chatId: 'eval-chat', deviceId: 'dog-001', taskId: 'dog-task-01', status: 'running',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
-      summary: { device: '一号狗', points: [{ name: '105号楼南侧西', skill: '开关窗' }] }
+      summary: { device: '一号狗', points: [{ name: '巡检点001-窗户', skill: '窗户检测' }] }
     }];
   }
   return base;

@@ -8,8 +8,9 @@ import { turnInput } from './turn-input.js';
 import { recentContext } from '../agent/memory/context.js';
 import { formatTurnChunk } from '../agent/memory/recall.js';
 import { createTaskMemoryRecord, mergeTaskReport } from '../agent/memory/task-memory.js';
+import { getWorkingStateView, reconcileWorkingState, syncWorkingState } from '../agent/memory/working-state.js';
 import { resolveLocation } from '../agent/semantic/location-resolver.js';
-import { matchPendingCardCommand } from '../agent/semantic/voice-terminology.js';
+import { PREEMPT_CLARIFY_REPLY, matchPendingCardCommand } from '../agent/semantic/voice-terminology.js';
 import { adaptDeviceSnapshot, triValue, unavailableSnapshot } from '../agent/query/device-snapshot.js';
 
 const stages = {
@@ -211,6 +212,9 @@ export function createTurnOrchestrator({
         const replaySession = structuredClone(session);
         const previousPending = session.pending && structuredClone(session.pending);
         const userAction = action;
+        const workingCheck = !signal?.aborted && userAction?.type !== 'confirm'
+          ? reconcileWorkingState(session, catalog)
+          : { demoted: false, state: getWorkingStateView(session).state, archivedRecord: null };
         let matched = !signal?.aborted && !userAction && typeof text === 'string' && session.pending?.state === 'proposed'
           ? matchPendingCardCommand(text, session.pending)
           : null;
@@ -255,6 +259,7 @@ export function createTurnOrchestrator({
         let chatSummary = '';
         let taskMemories = [];
         let recalledChunks = [];
+        let archivedDrafts = [];
         let recentMessagesForSummary = rawHistory;
         const turnCatalog = await loadCatalog();
         if (signal?.aborted) {
@@ -282,6 +287,13 @@ export function createTurnOrchestrator({
         session.title ??= text.slice(0, 28);
         const evidence = [];
         const trace = (event, detail) => evidence.push({ event, detail });
+        if (workingCheck.demoted) {
+          trace('working_state_demoted', {
+            reason: workingCheck.reason,
+            state: workingCheck.state,
+            archivedId: workingCheck.archivedRecord?.id ?? null
+          });
+        }
         if (!signal?.aborted && conversational && contextAssembler) {
           const assembled = await contextAssembler.assemble({
             chatId: id,
@@ -296,6 +308,7 @@ export function createTurnOrchestrator({
           chatSummary = assembled.chatSummary;
           taskMemories = assembled.taskMemories;
           recalledChunks = assembled.recalledChunks;
+          archivedDrafts = assembled.archivedDrafts ?? [];
           recentMessagesForSummary = assembled.history.length ? rawHistory.slice(-assembled.history.length) : [];
           trace('memory_context', assembled.stats);
         }
@@ -325,32 +338,28 @@ export function createTurnOrchestrator({
           try { return await request(deviceId, name, data); }
           finally { if (name === 'create' || name === 'cancel') queries.invalidate(deviceId); }
         }, store, deviceId);
-        let reply;
-        try {
-          if (signal?.aborted) {
-            throw signal.reason ?? Object.assign(new Error('请求已取消。'), { code: 'REQUEST_CANCELLED' });
-          }
-          if (confirmAction && session.pending?.kind === 'schedule') {
-            const pending = checkConfirmation(session, confirmAction);
-            const activate = confirmAction.choice === 'activate_schedule';
+        const runConfirmationExecution = async (targetSession, action, turn) => {
+          if (action && targetSession.pending?.kind === 'schedule') {
+            const pending = checkConfirmation(targetSession, action);
+            const activate = action.choice === 'activate_schedule';
             const checked = activate ? schedules.recheck(pending.schedule, turnCatalog) : {};
             const apply = activate && !checked.error && !checked.refresh ? db => schedules.activate(db, pending.schedule) : undefined;
             const claimed = { ...pending, state: apply ? 'confirmed' : 'rejected' };
-            if (!await store.claimConfirmation({ ...session, pending: claimed }, pending.id, apply, confirmTurn)) {
+            if (!await store.claimConfirmation({ ...targetSession, pending: claimed }, pending.id, apply, turn)) {
               throw problem(409, '定时规则卡片已失效，请重新确认。');
             }
-            userMessageId = confirmTurn.userMessageId;
-            session.pending = null;
-            if ((!activate || apply) && pending.scheduleDraftVersion === session.scheduleDraftVersion) {
-              session.scheduleDraft = null;
-              session.taskDraft = null;
-              session.draft = {};
-              session.draftDeviceId = null;
-              session.draftSources = {};
-              session.locationChoice = null;
-              session.pendingRouteEdit = null;
+            if (turn?.userMessageId) userMessageId = turn.userMessageId;
+            targetSession.pending = null;
+            if ((!activate || apply) && pending.scheduleDraftVersion === targetSession.scheduleDraftVersion) {
+              targetSession.scheduleDraft = null;
+              targetSession.taskDraft = null;
+              targetSession.draft = {};
+              targetSession.draftDeviceId = null;
+              targetSession.draftSources = {};
+              targetSession.locationChoice = null;
+              targetSession.pendingRouteEdit = null;
             }
-            reply = checked.refresh ? {
+            return checked.refresh ? {
               text: '点位发生变化，请重新确认。',
               proposal: {
                 kind: 'schedule',
@@ -361,9 +370,18 @@ export function createTurnOrchestrator({
                 scheduleDraftVersion: pending.scheduleDraftVersion
               }
             } : { text: checked.error ?? (apply ? '已确认定时规则，可在定时任务页查看。' : '已取消本次定时规则提议。') };
-          } else if (confirmAction) {
-            reply = await executeConfirmation(session, confirmAction, toolsFor(session.pending.deviceId), store, turnCatalog, confirmTurn);
-            userMessageId = confirmTurn.userMessageId;
+          }
+          const result = await executeConfirmation(targetSession, action, toolsFor(targetSession.pending.deviceId), store, turnCatalog, turn);
+          if (turn?.userMessageId) userMessageId = turn.userMessageId;
+          return result;
+        };
+        let reply;
+        try {
+          if (signal?.aborted) {
+            throw signal.reason ?? Object.assign(new Error('请求已取消。'), { code: 'REQUEST_CANCELLED' });
+          }
+          if (confirmAction) {
+            reply = await runConfirmationExecution(session, confirmAction, confirmTurn);
           } else if (userAction?.type === 'abandon_operation') {
             session.operation.abandoned = true;
             reply = { text: '已放弃本次下发，草稿已保留。' };
@@ -378,6 +396,7 @@ export function createTurnOrchestrator({
               ...(chatSummary ? { chatSummary } : {}),
               ...(taskMemories.length ? { taskMemories } : {}),
               ...(recalledChunks.length ? { recalledChunks } : {}),
+              ...(archivedDrafts.length ? { archivedDrafts } : {}),
               ...(memoryStore ? { memoryStore } : {}),
               queryFocus: queryFocus.get(id), setQueryFocus: deviceId => queryFocus.set(id, deviceId),
               deviceContext: {
@@ -461,6 +480,79 @@ export function createTurnOrchestrator({
               }
             }), signal);
             if (signal?.aborted) throw signal.reason;
+            if (reply?.cardDecision) {
+              const decision = reply.cardDecision;
+              const decisionMeta = {
+                ...(reply.model && { model: reply.model }),
+                ...(Array.isArray(reply.thinkingSteps) && reply.thinkingSteps.length ? { thinkingSteps: reply.thinkingSteps } : {})
+              };
+              const freshSession = await loadSession(id);
+              if (signal?.aborted) throw signal.reason;
+              const activePending = freshSession.pending;
+              if (!activePending || activePending.state !== 'proposed' || activePending.id !== decision.cardId) {
+                reply = { text: '这张确认卡片已失效或已处理，请核对当前任务状态。', readonly: true, ...decisionMeta };
+              } else if (!Number.isFinite(activePending.expiresAt) || activePending.expiresAt <= Date.now()) {
+                reply = { text: '这张确认卡片已过期，请重新核对任务后再确认。', readonly: true, ...decisionMeta };
+              } else if (decision.choice === 'clarify_preempt' || (activePending.mayPreempt === true && decision.choice === 'submit')) {
+                clarifyPreempt = true;
+                reply = { text: PREEMPT_CLARIFY_REPLY, readonly: true, ...decisionMeta };
+              } else {
+                let effectiveChoice = decision.choice;
+                if (activePending.mayPreempt === true
+                  && effectiveChoice === 'interrupt'
+                  && Array.isArray(activePending.options)
+                  && !activePending.options.some(option => option?.choice === 'interrupt')
+                  && activePending.options.some(option => option?.choice === 'submit')) {
+                  effectiveChoice = 'submit';
+                }
+                const llmAction = {
+                  type: 'confirm',
+                  id: activePending.id,
+                  choice: effectiveChoice,
+                  draft_id: activePending.draftId ?? null,
+                  draft_version: activePending.draftVersion ?? 0
+                };
+                let guardError = null;
+                try {
+                  checkConfirmation(freshSession, llmAction);
+                  if (!knownDevice(activePending.deviceId) && llmAction.choice !== 'dismiss') {
+                    guardError = '卡片所选设备已不在配置中，请重新选择。';
+                  }
+                } catch (err) {
+                  guardError = err?.message ?? '当前卡片不支持这项操作，请重新核对。';
+                }
+                if (guardError) {
+                  reply = { text: guardError, readonly: true, ...decisionMeta };
+                } else if (confirmingChats.has(id)) {
+                  reply = { text: '上一条确认操作正在处理中，请稍候查看结果。', readonly: true, ...decisionMeta };
+                } else {
+                  confirmingChats.add(id);
+                  lockedConfirmChat = true;
+                  const needsDeviceLock = activePending.kind !== 'schedule'
+                    && !['dismiss', 'edit', 'refresh'].includes(llmAction.choice);
+                  if (needsDeviceLock && !deviceLock.tryAcquire(activePending.deviceId)) {
+                    confirmingChats.delete(id);
+                    lockedConfirmChat = false;
+                    reply = { text: '该设备正在处理另一条操作，请稍后重新确认。', readonly: true, ...decisionMeta };
+                  } else {
+                    if (needsDeviceLock) lockedDevice = activePending.deviceId;
+                    Object.assign(session, freshSession);
+                    confirmAction = llmAction;
+                    isConfirm = true;
+                    emitStage('正在处理所选操作');
+                    try {
+                      const execReply = await runConfirmationExecution(session, confirmAction, null);
+                      reply = { ...decisionMeta, ...execReply };
+                    } catch (err) {
+                      if (err?.status !== 409) throw err;
+                      confirmAction = null;
+                      isConfirm = false;
+                      reply = { text: err.message || '这张确认卡片已失效，请重新核对。', readonly: true, ...decisionMeta };
+                    }
+                  }
+                }
+              }
+            }
           }
         } catch (error) {
           if (error?.status === 409) throw error;
@@ -487,6 +579,9 @@ export function createTurnOrchestrator({
           }
         }
         let { proposal, clarification, readonly, streamed, ...message } = reply;
+        if (workingCheck.demoted && !signal?.aborted) {
+          readonly = false;
+        }
         if (Array.isArray(message.thinkingSteps) && message.thinkingSteps.length === 0) {
           delete message.thinkingSteps;
         }
@@ -506,10 +601,29 @@ export function createTurnOrchestrator({
         if (proposal) {
           await issueConfirmation(session, proposal, toolsFor(proposal.deviceId), turnCatalog);
           const { id: cardId, kind, deviceId, details, taskId, localTaskId, createdAt, expiresAt, groupId, hint, crossDeviceHint, options, mayPreempt, device_state_at_confirm, draftId, draftVersion } = session.pending;
+          syncWorkingState(session, 'PROPOSAL_ISSUED', {
+            draftId: draftId ?? session.taskDraft?.draft_id ?? null,
+            cardId,
+            cardExpiresAt: expiresAt,
+            now: createdAt
+          });
           message.card = {
             id: cardId, kind, deviceId, details, taskId, localTaskId, createdAt, expiresAt, groupId, hint, crossDeviceHint, options, mayPreempt, device_state_at_confirm,
             draftId, draftVersion, draft_id: draftId ?? null, draft_version: draftVersion
           };
+        } else if (isConfirm && !signal?.aborted) {
+          if (confirmAction?.choice === 'edit') {
+            syncWorkingState(session, 'DRAFT_UPDATED', { draftId: session.taskDraft?.draft_id ?? null });
+          } else if (confirmAction?.choice === 'dismiss') {
+            syncWorkingState(session, 'DISMISSED');
+          } else {
+            syncWorkingState(session, 'CONFIRMED');
+          }
+        } else if (!readonly && !signal?.aborted && session.taskDraft && !session.pending) {
+          const currentView = getWorkingStateView(session);
+          if (currentView.state !== 'suspended') {
+            syncWorkingState(session, 'DRAFT_UPDATED', { draftId: session.taskDraft.draft_id ?? null });
+          }
         }
         trace('draft_change', { before: draftBefore, after: structuredClone(session.taskDraft ?? session.draft ?? {}) });
         if (clarification || proposal) session.clarification = clarification ?? null;
@@ -518,7 +632,7 @@ export function createTurnOrchestrator({
         const fallbackReason = fallback?.reason ?? message.fallback_reason ?? null;
         const retried = evidence.some(item => item.event === 'model_retry');
         message.debug = {
-          intent: debugRoute?.intent ?? (clarifyPreempt ? 'clarify_preempt' : confirmAction?.type ?? userAction?.type ?? 'unknown'),
+          intent: clarifyPreempt ? 'clarify_preempt' : (debugRoute?.intent ?? confirmAction?.type ?? userAction?.type ?? 'unknown'),
           source: debugRoute?.source ?? (userAction ? 'structured_action' : matched ? 'voice_card_command' : 'model'),
           fallback_reason: fallbackReason,
           retried,
@@ -562,6 +676,13 @@ export function createTurnOrchestrator({
           ];
           trackBackground(async () => {
             if (memoryStore?.appendMemoryChunk) {
+              if (workingCheck.demoted && workingCheck.archivedRecord?.summary) {
+                await memoryStore.appendMemoryChunk(id, {
+                  source: 'draft_archive',
+                  sourceMsgId: userMessageId ?? null,
+                  text: `已归档草稿（${workingCheck.reason === 'card_expired' ? '确认卡过期' : '闲置超时'}）：${workingCheck.archivedRecord.summary}`
+                });
+              }
               const chunkText = formatTurnChunk({ userText: text, assistantText: message.text });
               if (chunkText) {
                 await memoryStore.appendMemoryChunk(id, {

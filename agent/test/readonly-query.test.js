@@ -9,7 +9,7 @@ import { handle } from '../agent/draft/workflow.js';
 
 const task = { id: 'history', taskId: '08d4a1bd', deviceId: 'dog-001', status: 'completed',
   createdAt: '2026-11-12T13:03:00Z', summary: { route: { selectors: [{ mode: 'default_route' }] },
-    priority: 'normal', priority_source: 'default', points: [{ name: '东门', skill: '落叶' }] } };
+    priority: 'normal', priority_source: 'default', points: [{ name: '巡检点001-落叶', skill: '落叶检测' }] } };
 const query = (subject, attribute, kind = 'none', value) => ({ subject, ref: { kind, ...(value && { value }) }, attributes: [attribute] });
 
 test('a config query and a current-task query never select a completed historical task', async () => {
@@ -21,7 +21,7 @@ test('a config query and a current-task query never select a completed historica
   const result = await run({ session, text: '任务中有没有默认路线，默认是什么优先级', history: [],
     tools: { deviceStatus: async id => { calls.push(id); return { state: 'idle', current_task: null }; },
       readTask: () => assert.fail('completed historical task queried') }, trace: (event, detail) => trace.push({ event, detail }) });
-  assert.match(result.text, /一号狗当前空闲，没有进行中的任务[\s\S]*默认路线（共 2 条）[\s\S]*普通/);
+  assert.match(result.text, /一号狗当前空闲，没有进行中的任务[\s\S]*默认路线（共 11 个点位）[\s\S]*普通/);
   assert.deepEqual(calls, ['dog-001']);
   assert.deepEqual(session, before);
   assert.ok(trace.some(item => item.event === 'query_reader'));
@@ -64,7 +64,7 @@ test('draft lookup enforces expiration and preserves the original priority when 
   const changed = { ...catalog, skills: { inspection: { ...catalog.skills.inspection, default_priority: 'high' } } };
   const context = { session: { deviceId: 'dog-001', pending }, tools: {}, catalog: changed, now: 2000 };
   const response = await readQueries([query('task', 'priority', 'last'), query('route_config', 'default_priority')], context);
-  assert.match(response.text, /待确认.*普通（默认）[\s\S]*默认路线（共 2 条）.*高/);
+  assert.match(response.text, /待确认.*普通（默认）[\s\S]*默认路线（共 11 个点位）.*高/);
   assert.match((await readQueries([query('draft', 'priority', 'current')], { ...context, now: 61_000 })).text, /当前没有待确认的任务/);
   assert.equal(pending.expiresAt - pending.createdAt, 60_000);
 });
@@ -135,7 +135,7 @@ test('an unstructured system answer and a model-generated ID are rejected before
 test('schedule and capability readers use their own data sources', async () => {
   const id = '918db224-47c5-4777-b0e2-bfa68d75a253';
   const rule = { id, device_id: 'dog-001', state: 'active', createdAt: task.createdAt, nextExecutionAt: '2026-11-13T00:00:00Z',
-    config: { timing: { label: '每天 08:00', timeZone: 'Asia/Shanghai' }, params: { route: task.summary.route } }, currentPoints: ['东门'] };
+    config: { timing: { label: '每天 08:00', timeZone: 'Asia/Shanghai' }, params: { route: task.summary.route } }, currentPoints: ['巡检点001-落叶'] };
   const context = { session: { deviceId: 'dog-001' }, catalog, tools: {}, now: +new Date(task.createdAt),
     scheduleService: { list: async () => [rule], runs: async key => {
       assert.equal(key, id);
@@ -144,7 +144,7 @@ test('schedule and capability readers use their own data sources', async () => {
   const result = await readQueries([query('schedule', 'list'), { ...query('schedule', 'route', 'named', '每天'), attributes: ['route', 'last_run', 'next_run', 'status'] },
     query('capability', 'skills')], context);
   assert.deepEqual(result.queryResults.map(item => item.status), ['ok', 'ok', 'ok']);
-  assert.match(result.text, /每天 08:00.*默认路线：东门.*已完成.*08:00.*已启用[\s\S]*我可以：巡检/);
+  assert.match(result.text, /每天 08:00.*默认路线：巡检点001-落叶.*已完成.*08:00.*已启用[\s\S]*我可以：巡检/);
   assert.ok(!result.text.includes(id));
 });
 
@@ -152,11 +152,11 @@ test('session query reports current selected scope area and target device withou
   const session = { id: 'chat-area', deviceId: 'dog-001', phase: 'draft', draft: {}, draftDeviceId: 'dog-002' };
   const unset = await readQueries([query('session', 'scope_area')], { session, catalog, tools: {} });
   assert.equal(unset.queryResults[0].status, 'ok');
-  assert.match(unset.text, /^当前选定区域：未限定（不限区域；可选区域：105号楼、106号楼、咖啡厅、篮球场、喷泉、东门、北门）。$/);
+  assert.match(unset.text, /^当前选定区域：未限定（不限区域；可选区域：默认区域1）。$/);
 
-  const scoped = await readQueries([query('session', 'scope_area')], { session, catalog, tools: {}, uiScopeArea: '105号楼' });
+  const scoped = await readQueries([query('session', 'scope_area')], { session, catalog, tools: {}, uiScopeArea: '默认区域1' });
   assert.equal(scoped.queryResults[0].status, 'ok');
-  assert.equal(scoped.text, '当前选定区域：105号楼（用于限定点位名称解析）。');
+  assert.equal(scoped.text, '当前选定区域：默认区域1（用于限定点位名称解析）。');
 
   const target = await readQueries([query('session', 'target_device')], { session, catalog, tools: {} });
   assert.equal(target.text, '当前目标设备：二号狗。');

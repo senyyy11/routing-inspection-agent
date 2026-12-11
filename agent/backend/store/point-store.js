@@ -1,6 +1,12 @@
 import { catalog, catalogPoint, detectionCatalog, pointSeeds } from '../catalog.js';
 
-const legacyPointIds = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8'];
+const legacyPointIds = [
+  'p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8',
+  '1-1', '2-1', '3-1', '4-1', '5-1', '6-1',
+  '1-2', '2-2', '3-2',
+  '1-3', '2-3', '3-3', '4-3', '5-3'
+];
+const currentSeedMarker = 'pt-window-001';
 const pointScopedDetections = Object.values(detectionCatalog)
   .filter(item => item.scope === 'point')
   .map(item => item.code);
@@ -37,9 +43,9 @@ export async function migratePoints(db, _demo = true) {
     SELECT
       COUNT(*)::int AS total,
       EXISTS (SELECT 1 FROM inspection_points WHERE point_id = ANY($1::text[])) AS has_legacy,
-      EXISTS (SELECT 1 FROM inspection_points WHERE point_id = '1-1') AS has_real
+      EXISTS (SELECT 1 FROM inspection_points WHERE point_id = $2) AS has_real
     FROM inspection_points
-  `, [legacyPointIds]);
+  `, [legacyPointIds, currentSeedMarker]);
 
   if (state.has_legacy && !state.has_real) {
     await db.query('DELETE FROM inspection_points WHERE point_id = ANY($1::text[])', [legacyPointIds]);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createAgent } from '../agent/pipeline.js';
-import { createInterpreter } from '../llm/chat-client.js';
+import { createChatClient, createInterpreter } from '../llm/chat-client.js';
 import { catalog } from '../backend/catalog.js';
 
 const env = { MODEL_BASE_URL: 'https://example.invalid/api/v1', MODEL_NAME: 'test/model', MODEL_API_KEY: 'fake-key' };
@@ -126,4 +126,40 @@ test('model claims in chat are logged without changing the intent', async t => {
   assert.equal(result.text, '无法确认具体的底层模型版本。');
   assert.equal(result.kind, 'chat');
   assert.ok(events.includes('chat_self_description'));
+});
+
+test('createChatClient sets enable_thinking:false on DashScope JSON calls only', async () => {
+  const seen = [];
+  const mockFetch = async (_url, init) => {
+    seen.push(JSON.parse(init.body));
+    return Response.json({ choices: [{ message: { content: '{"intent":"chat","reply":"ok"}' } }] });
+  };
+
+  const dashClient = createChatClient({
+    MODEL_BASE_URL: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    MODEL_NAME: 'qwen3-max',
+    MODEL_API_KEY: 'sk-dash'
+  }, { fetch: mockFetch });
+
+  await dashClient.complete({ messages: [{ role: 'user', content: 'output JSON' }] });
+  await dashClient.complete({ messages: [{ role: 'user', content: 'plain text' }], responseFormat: null });
+
+  const workspaceDashClient = createChatClient({
+    MODEL_BASE_URL: 'https://ws123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    MODEL_NAME: 'qwen3-plus',
+    MODEL_API_KEY: 'sk-dash'
+  }, { fetch: mockFetch });
+  await workspaceDashClient.complete({ messages: [{ role: 'user', content: 'output JSON' }] });
+
+  const openRouterClient = createChatClient({
+    MODEL_BASE_URL: 'https://openrouter.ai/api/v1',
+    MODEL_NAME: 'deepseek/deepseek-v4.1-flash',
+    MODEL_API_KEY: 'sk-or'
+  }, { fetch: mockFetch });
+  await openRouterClient.complete({ messages: [{ role: 'user', content: 'output JSON' }] });
+
+  assert.equal(seen[0].enable_thinking, false);
+  assert.equal(seen[1].enable_thinking, undefined);
+  assert.equal(seen[2].enable_thinking, false);
+  assert.equal(seen[3].enable_thinking, undefined);
 });

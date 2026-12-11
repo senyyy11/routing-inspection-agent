@@ -5,6 +5,9 @@ import { createAgent } from '../agent/pipeline.js';
 import { catalog } from '../backend/catalog.js';
 import { createDeviceLock } from '../harness/device-lock.js';
 import { createTurnOrchestrator } from '../harness/turn-orchestrator.js';
+import { createLoopPlanner, buildPendingCardContext } from '../llm/chat-client.js';
+import { assembleSystemPrompt } from '../llm/prompts/index.js';
+import { validateOutput } from '../llm/output-validator.js';
 
 function deferred() {
   let resolve;
@@ -399,28 +402,28 @@ test('expired confirmation card and parameter-edit utterances fall through to ru
     interpret: async () => {
       turnIndex++;
       if (turnIndex === 1) {
-        return { input: { intent: 'create', mode: 'new', route: { selectors: [{ mode: 'explicit', points: ['东门'] }] }, detections: ['leaves'], timing: 'immediate' } };
+        return { input: { intent: 'create', mode: 'new', route: { selectors: [{ mode: 'explicit', points: ['巡检点001-落叶'] }] }, detections: ['leaves'], timing: 'immediate' } };
       }
       if (turnIndex === 2) {
-        return { input: { intent: 'create', mode: 'update', route: { selectors: [{ mode: 'explicit', points: ['东门', '北门'] }] }, detections: ['leaves'], timing: 'immediate' } };
+        return { input: { intent: 'create', mode: 'update', route: { selectors: [{ mode: 'explicit', points: ['巡检点001-落叶', '巡检点002-落叶'] }] }, detections: ['leaves'], timing: 'immediate' } };
       }
       return { input: { intent: 'chat' }, reply: '已收到，卡片已过期。' };
     }
   });
   const chat = await h.createChat('dog-001');
-  const first = await h.orchestrator.send(chat.id, { text: '去东门查落叶' });
+  const first = await h.orchestrator.send(chat.id, { text: '去巡检点001-落叶查落叶' });
   const firstCardId = first.reply.card.id;
 
   // Non-whitelist parameter edit falls through to runTurn
-  const edited = await h.orchestrator.send(chat.id, { text: '把第二站换成北门' });
+  const edited = await h.orchestrator.send(chat.id, { text: '把第二站加上巡检点002-落叶' });
   assert.equal(h.stats.runTurnCalls, 2);
   assert.equal(h.deviceCalls.filter(([, a]) => a === 'create').length, 0);
   assert.notEqual(edited.reply.card.id, firstCardId);
   assert.equal(edited.session.pending.id, edited.reply.card.id);
   assert.equal(h.commitCalls.at(-1).options.supersededId, null);
 
-  // Advance clock past 60s expiry -> "确认下发" falls through to runTurn
-  now += 61_000;
+  // Advance clock past 90s expiry -> "确认下发" falls through to runTurn
+  now += 91_000;
   const expiredTurn = await h.orchestrator.send(chat.id, { text: '确认下发' });
   assert.equal(h.stats.runTurnCalls, 3);
   assert.equal(h.stats.claimConfirmationCalls, 0);
@@ -438,7 +441,7 @@ test('cancel, schedule, dismiss, and unavailable refresh flows execute identical
     async propose(draft) {
       return {
         config: { params: draft.params },
-        details: { device: '一号狗', route: ['咖啡厅'] },
+        details: { device: '一号狗', route: ['巡检点001-落叶'] },
         deviceId: draft.deviceId
       };
     },
@@ -461,7 +464,7 @@ test('cancel, schedule, dismiss, and unavailable refresh flows execute identical
           input: {
             intent: 'create_schedule',
             mode: 'new',
-            route: { selectors: [{ mode: 'explicit', points: ['咖啡厅'] }] },
+            route: { selectors: [{ mode: 'explicit', points: ['巡检点001-落叶'] }] },
             detections: ['leaves'],
             recurrence: { cron: '0 8 * * *', timeZone: 'Asia/Shanghai', startsOn: '2099-01-01', endsOn: null }
           }
@@ -486,7 +489,7 @@ test('cancel, schedule, dismiss, and unavailable refresh flows execute identical
 
   // 2. Schedule card
   mode = 'schedule';
-  await h.orchestrator.send(chat.id, { text: '每天八点巡检咖啡店' });
+  await h.orchestrator.send(chat.id, { text: '每天八点巡检巡检点001-落叶' });
   const scheduled = await h.orchestrator.send(chat.id, { text: '确认规则' });
   assert.equal(scheduleRecheckCalls, 1);
   assert.equal(scheduleActivateCalls, 1);
@@ -619,4 +622,286 @@ test('voice confirmation cancelled while loadCatalog is pending aborts cleanly b
   assert.equal(h.stats.claimConfirmationCalls, 1);
   assert.equal(h.deviceCalls.filter(([, a]) => a === 'create').length, 1);
   assert.equal(confirmedAfter.session.pending, null);
+});
+
+test('LLM confirm_card dispatches natural-language confirmation (e.g. "可以，下发吧" / "确认本次下发。") through harness guards without duplicate user message', async () => {
+  const seenSessions = [];
+  const h = setupHarness({
+    interpret: async ({ text, session }) => {
+      seenSessions.push({ text, pending: structuredClone(session.pending) });
+      if (text.includes('可以，下发吧') || text.includes('确认本次下发')) {
+        return { input: { intent: 'confirm_card', choice: 'submit', card_id: session.pending?.id } };
+      }
+      return {
+        input: {
+          intent: 'create',
+          mode: 'new',
+          route: { selectors: [{ mode: 'default_route', route_id: 'default_1' }] },
+          detections: ['window'],
+          timing: 'immediate'
+        }
+      };
+    }
+  });
+  const chat = await h.createChat('dog-001');
+  const drafted = await h.orchestrator.send(chat.id, { text: '按默认路线巡检' });
+  const cardId = drafted.reply.card.id;
+  assert.equal(drafted.session.pending.expiresAt - drafted.session.pending.createdAt, 90_000);
+
+  // Natural language confirmation not in local fast-path -> routed to LLM -> executed by harness
+  const confirmed = await h.orchestrator.send(chat.id, {
+    text: '可以，下发吧',
+    client_request_id: 'llm-confirm-req-0001'
+  });
+
+  assert.equal(h.stats.runTurnCalls, 2);
+  assert.equal(h.stats.claimConfirmationCalls, 1);
+  assert.equal(confirmed.session.pending, null);
+  assert.equal(confirmed.reply.dispatch.taskId, 'task-100');
+  assert.equal(confirmed.reply.debug.intent, 'confirm_card');
+  assert.equal(confirmed.reply.debug.source, 'model');
+  assert.equal(h.deviceCalls.filter(([, action]) => action === 'create').length, 1);
+  assert.equal(seenSessions[1].pending?.id, cardId);
+
+  // Ensure exactly one user message and one assistant message for this turnId
+  const turnMsgs = h.messages.filter(m => m.turnId === 'llm-confirm-req-0001');
+  assert.equal(turnMsgs.filter(m => m.role === 'user').length, 1);
+  assert.equal(turnMsgs.filter(m => m.role === 'assistant').length, 1);
+  assert.ok(h.queryLogs.at(-1).cardEvents.some(e => e.card_id === cardId && e.event === 'confirmed'));
+
+  // Replay with same client_request_id returns exact cached reply without duplicate dispatch
+  const replayed = await h.orchestrator.send(chat.id, {
+    text: '可以，下发吧',
+    client_request_id: 'llm-confirm-req-0001'
+  });
+  assert.equal(replayed.replayed, true);
+  assert.equal(h.stats.claimConfirmationCalls, 1);
+  assert.equal(h.deviceCalls.filter(([, action]) => action === 'create').length, 1);
+});
+
+test('LLM confirm_card enforces mayPreempt safety in harness even if model returns submit, and allows explicit interrupt', async () => {
+  const h = setupHarness({
+    interpret: async ({ text, session }) => {
+      if (text === '可以，下发吧') {
+        // Even if model mistakenly outputs submit on mayPreempt card, harness blocks it!
+        return { input: { intent: 'confirm_card', choice: 'submit', card_id: session.pending?.id } };
+      }
+      if (text === '先停掉当前任务，马上执行这个') {
+        return { input: { intent: 'confirm_card', choice: 'interrupt', card_id: session.pending?.id } };
+      }
+      return {
+        input: {
+          intent: 'create',
+          mode: 'new',
+          priority: 'high',
+          route: { selectors: [{ mode: 'default_route', route_id: 'default_1' }] },
+          detections: ['window'],
+          timing: 'immediate'
+        }
+      };
+    },
+    deviceHandler: (_id, action) => {
+      if (action === 'device_status') return { state: 'busy', taskId: 'old-low-1', priority: 'low' };
+      return { id: 'disp-high', taskId: 'task-high-99', status: 'accepted' };
+    }
+  });
+
+  const chat = await h.createChat('dog-001');
+  const drafted = await h.orchestrator.send(chat.id, { text: '高优先级走默认路线' });
+  assert.equal(drafted.session.pending.mayPreempt, true);
+  const originalPending = structuredClone(drafted.session.pending);
+
+  // Vague natural confirm -> harness forces clarify_preempt, preserves pending card
+  const clarified = await h.orchestrator.send(chat.id, { text: '可以，下发吧' });
+  assert.match(clarified.reply.text, /确认打断并下发/);
+  assert.equal(clarified.reply.debug.intent, 'clarify_preempt');
+  assert.equal(h.stats.claimConfirmationCalls, 0);
+  assert.deepEqual(clarified.session.pending, originalPending);
+
+  // Explicit natural interrupt -> harness remaps interrupt->submit for mayPreempt card and dispatches
+  const executed = await h.orchestrator.send(chat.id, { text: '先停掉当前任务，马上执行这个' });
+  assert.equal(h.stats.claimConfirmationCalls, 1);
+  assert.equal(executed.session.pending, null);
+  assert.equal(executed.reply.dispatch.taskId, 'task-high-99');
+});
+
+test('LLM confirm_card handles schedule, cancel, dismiss, unavailable refresh, expiry during LLM call, and concurrent button claim cleanly', async t => {
+  let now = 5_000_000;
+  t.mock.method(Date, 'now', () => now);
+  let devStatus = { state: 'busy', taskId: 'ext-llm-1', priority: 'normal' };
+  let scheduleActivations = 0;
+  let llmGate = null;
+
+  const schedules = {
+    enabled: true,
+    siteTimeZone: 'Asia/Shanghai',
+    async propose(draft) {
+      return {
+        config: { params: draft.params },
+        details: { device: '一号狗', route: ['巡检点001-落叶'] },
+        deviceId: draft.deviceId
+      };
+    },
+    recheck(schedule) { return { schedule }; },
+    async activate() { scheduleActivations++; }
+  };
+
+  let nextIntent = null;
+  const h = setupHarness({
+    schedules,
+    interpret: async ({ session }) => {
+      if (llmGate) {
+        llmGate.started.resolve();
+        await llmGate.finish.promise;
+      }
+      return typeof nextIntent === 'function' ? nextIntent(session) : nextIntent;
+    },
+    deviceHandler: (_id, action) => {
+      if (action === 'device_status') return devStatus;
+      if (action === 'cancel') return { status: 'canceled' };
+      return { id: 'disp-llm', taskId: 'task-llm-1', status: 'accepted' };
+    }
+  });
+
+  const chat = await h.createChat('dog-001');
+
+  // 1. Cancel card confirmed naturally
+  nextIntent = { input: { intent: 'cancel', target: 'current', targetTaskId: 'ext-llm-1' } };
+  await h.orchestrator.send(chat.id, { text: '取消 ext-llm-1' });
+  nextIntent = s => ({ input: { intent: 'confirm_card', choice: 'cancel', card_id: s.pending?.id } });
+  const canceled = await h.orchestrator.send(chat.id, { text: '是的，把这个任务停掉吧' });
+  assert.equal(canceled.session.pending, null);
+  assert.deepEqual(h.deviceCalls.at(-1), ['dog-001', 'cancel', { taskId: 'ext-llm-1' }]);
+
+  // 2. Schedule card activated naturally
+  nextIntent = {
+    input: {
+      intent: 'create_schedule',
+      mode: 'new',
+      route: { selectors: [{ mode: 'explicit', points: ['巡检点001-落叶'] }] },
+      detections: ['leaves'],
+      recurrence: { cron: '0 8 * * *', timeZone: 'Asia/Shanghai', startsOn: '2099-01-01', endsOn: null }
+    }
+  };
+  await h.orchestrator.send(chat.id, { text: '每天八点去巡检点001-落叶查落叶' });
+  nextIntent = s => ({ input: { intent: 'confirm_card', choice: 'activate_schedule', card_id: s.pending?.id } });
+  const scheduled = await h.orchestrator.send(chat.id, { text: '没问题，就按这个定时执行' });
+  assert.equal(scheduleActivations, 1);
+  assert.equal(scheduled.session.pending, null);
+
+  // 3. Unavailable submit card refreshed naturally, then dismissed naturally
+  devStatus = { state: 'unavailable' };
+  nextIntent = {
+    input: { intent: 'create', mode: 'new', route: { selectors: [{ mode: 'default_route', route_id: 'default_1' }] }, detections: ['window'], timing: 'immediate' }
+  };
+  await h.orchestrator.send(chat.id, { text: '默认路线巡检' });
+  devStatus = { state: 'idle' };
+  nextIntent = s => ({ input: { intent: 'confirm_card', choice: 'refresh', card_id: s.pending?.id } });
+  const refreshed = await h.orchestrator.send(chat.id, { text: '帮我再查一次机器狗状态' });
+  assert.equal(refreshed.session.pending.device_state_at_confirm.state, 'idle');
+
+  nextIntent = s => ({ input: { intent: 'confirm_card', choice: 'dismiss', card_id: s.pending?.id } });
+  const dismissed = await h.orchestrator.send(chat.id, { text: '算了今天先不派了' });
+  assert.equal(dismissed.session.pending, null);
+  assert.match(dismissed.reply.text, /已撤回/);
+
+  // 4. Card expires during LLM call -> friendly readonly reply, no dispatch, no orphan user message
+  nextIntent = {
+    input: { intent: 'create', mode: 'new', route: { selectors: [{ mode: 'default_route', route_id: 'default_1' }] }, detections: ['window'], timing: 'immediate' }
+  };
+  const expDraft = await h.orchestrator.send(chat.id, { text: '默认路线巡检' });
+  const expCardId = expDraft.reply.card.id;
+  llmGate = { started: deferred(), finish: deferred() };
+  nextIntent = () => ({ input: { intent: 'confirm_card', choice: 'submit', card_id: expCardId } });
+  const inflightExpire = h.orchestrator.send(chat.id, { text: '确认本次下发。', client_request_id: 'llm-expire-req-0001' });
+  await llmGate.started.promise;
+  now += 95_000;
+  llmGate.finish.resolve();
+  llmGate = null;
+  const expiredRes = await inflightExpire;
+  assert.match(expiredRes.reply.text, /过期/);
+  assert.equal(h.deviceCalls.filter(([, a]) => a === 'create').length, 0);
+  const expMsgs = h.messages.filter(m => m.turnId === 'llm-expire-req-0001');
+  assert.equal(expMsgs.length, 2, 'must commit both user and assistant messages cleanly');
+
+  // 5. Concurrent button confirm finishes while LLM confirm is in flight -> zero duplicate dispatch, clean readonly reply
+  nextIntent = {
+    input: { intent: 'create', mode: 'new', route: { selectors: [{ mode: 'default_route', route_id: 'default_1' }] }, detections: ['window'], timing: 'immediate' }
+  };
+  const raceDraft = await h.orchestrator.send(chat.id, { text: '默认路线巡检' });
+  const raceCard = raceDraft.reply.card;
+  llmGate = { started: deferred(), finish: deferred() };
+  nextIntent = () => ({ input: { intent: 'confirm_card', choice: 'submit', card_id: raceCard.id } });
+  const inflightLlm = h.orchestrator.send(chat.id, { text: '可以，下发吧', client_request_id: 'llm-race-req-0001' });
+  await llmGate.started.promise;
+  // User clicks button while LLM is thinking
+  const btnRes = await h.orchestrator.send(chat.id, {
+    action: { type: 'confirm', id: raceCard.id, choice: 'submit', draft_id: raceCard.draft_id, draft_version: raceCard.draft_version }
+  });
+  assert.equal(btnRes.reply.dispatch.taskId, 'task-llm-1');
+  llmGate.finish.resolve();
+  llmGate = null;
+  const raceLlmRes = await inflightLlm;
+  assert.match(raceLlmRes.reply.text, /已失效|已处理/);
+  assert.equal(h.deviceCalls.filter(([, a]) => a === 'create').length, 1, 'must never double dispatch');
+});
+
+test('validateOutput, assembleSystemPrompt, buildPendingCardContext, and createLoopPlanner validate confirm_card with retry', async () => {
+  const now = Date.now();
+  // 1. Static validator accepts valid confirm_card and rejects invalid choice / extra fields
+  assert.deepEqual(
+    validateOutput({ intent: 'confirm_card', choice: 'submit', card_id: 'card-1' }),
+    { intent: 'confirm_card', choice: 'submit', card_id: 'card-1' }
+  );
+  assert.throws(() => validateOutput({ intent: 'confirm_card', choice: 'hack' }), /MODEL_CONFIRM_CARD|choice/);
+  assert.throws(() => validateOutput({ intent: 'confirm_card', choice: 'submit', extra: 1 }), /confirm_card/);
+
+  // 2. buildPendingCardContext computes exact allowedChoices
+  const preemptPending = {
+    id: 'card-p1', kind: 'submit', state: 'proposed', deviceId: 'dog-001',
+    mayPreempt: true, options: [{ choice: 'submit' }], expiresAt: now + 90_000,
+    details: { device: '一号狗' }, device_state_at_confirm: { state: 'busy' }
+  };
+  const preemptCtx = buildPendingCardContext(preemptPending, now);
+  assert.deepEqual(preemptCtx.allowedChoices, ['interrupt', 'clarify_preempt', 'dismiss']);
+
+  // 3. assembleSystemPrompt includes pending_card rules only when card is active & unexpired
+  const noCardPrompt = assembleSystemPrompt({ session: {} });
+  assert.equal(noCardPrompt.sections.includes('pending_card'), false);
+  const expiredCardPrompt = assembleSystemPrompt({ session: { pending: { ...preemptPending, expiresAt: now - 1 } } });
+  assert.equal(expiredCardPrompt.sections.includes('pending_card'), false);
+  const activeCardPrompt = assembleSystemPrompt({ session: { pending: preemptPending } });
+  assert.equal(activeCardPrompt.sections.includes('pending_card'), true);
+  assert.match(activeCardPrompt.text, /待确认卡片决策规则/);
+
+  // 4. createLoopPlanner injects pendingCard and auto-retries invalid choice on mayPreempt card
+  const requests = [];
+  let attempt = 0;
+  const planner = createLoopPlanner(
+    { model: { baseUrl: 'https://mock.llm', name: 'test-model', apiKey: 'k' } },
+    {
+      fetch: async (_url, opts) => {
+        attempt++;
+        const body = JSON.parse(opts.body);
+        requests.push(body);
+        const content = attempt === 1
+          ? JSON.stringify({ intent: 'confirm_card', choice: 'submit', card_id: 'card-p1' })
+          : JSON.stringify({ intent: 'confirm_card', choice: 'clarify_preempt', card_id: 'card-p1' });
+        return {
+          ok: true,
+          json: async () => ({ choices: [{ message: { content }, finish_reason: 'stop' }], model: 'test-model' })
+        };
+      }
+    }
+  );
+  const planned = await planner({
+    text: '可以，下发吧',
+    session: { id: 'chat-1', deviceId: 'dog-001', pending: preemptPending }
+  });
+  assert.equal(attempt, 2, 'should auto-retry when submit is returned for mayPreempt card');
+  assert.equal(planned.action, 'intent');
+  assert.deepEqual(planned.parsed, { intent: 'confirm_card', choice: 'clarify_preempt', card_id: 'card-p1' });
+  const ctxPayload = JSON.parse(requests[0].messages[1].content);
+  assert.equal(ctxPayload.pendingCard.id, 'card-p1');
+  assert.deepEqual(ctxPayload.pendingCard.allowedChoices, ['interrupt', 'clarify_preempt', 'dismiss']);
 });

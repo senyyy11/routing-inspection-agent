@@ -242,7 +242,10 @@ export function createHttpServer(conversations, isReady, schedules, { metrics, d
             'Content-Length': result.audioBuffer.length,
             'Cache-Control': 'no-store',
             'X-Content-Type-Options': 'nosniff',
-            'Referrer-Policy': 'no-referrer'
+            'Referrer-Policy': 'no-referrer',
+            ...(Number.isFinite(result.playbackRate) && result.playbackRate !== 1
+              ? { 'X-TTS-Playback-Rate': String(result.playbackRate) }
+              : {})
           });
           return res.end(result.audioBuffer);
         } finally {

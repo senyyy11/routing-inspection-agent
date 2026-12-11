@@ -25,7 +25,7 @@ export async function startDog(url, id, initialState = 'idle', { profile = 'snak
     return [];
   };
   const pointLabelOf = point => {
-    if (Array.isArray(point?.point)) return point.point.join('-');
+    if (Array.isArray(point?.point)) return `[${point.point.join(', ')}]`;
     return point?.point ?? point?.pointId ?? '';
   };
   const completedResults = task => {

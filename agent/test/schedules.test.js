@@ -40,7 +40,7 @@ test('version replacement keeps the old slot reserved until device cancellation 
     const worker = scheduleWorker(store, device, () => now);
     const create = point => ({ deviceId: 'dog-001', recurrence, params: { points: [{ point }], detections: ['leaves'] } });
     try {
-      const proposal = await service.makeProposal(create('4-3'));
+      const proposal = await service.makeProposal(create('pt-leaves-001'));
       assert.equal((await service.list()).length, 0);
       const { scheduleId } = await service.confirm(proposal.id);
       await assert.rejects(service.confirm(proposal.id), { status: 409 });
@@ -48,7 +48,7 @@ test('version replacement keeps the old slot reserved until device cancellation 
       const [old] = await service.runs(scheduleId);
       assert.equal(old.state, 'dispatched');
       assert.equal(calls.filter(call => call.action === 'create').length, 1);
-      const change = await service.makeProposal({ ...create('5-3'), scheduleId, baseVersion: 1 });
+      const change = await service.makeProposal({ ...create('pt-leaves-002'), scheduleId, baseVersion: 1 });
       await service.confirm(change.id);
       offline = true;
       await worker.tick();
@@ -64,7 +64,7 @@ test('version replacement keeps the old slot reserved until device cancellation 
       assert.equal(replacement.slot_key, old.slot_key);
       assert.notEqual(replacement.id, old.id);
       assert.equal(replacement.schedule_version, 2);
-      assert.equal(replacement.command.points[0].pointId, '5-3');
+      assert.equal(replacement.command.points[0].pointId, 'pt-leaves-002');
       assert.deepEqual(calls.slice(-2).map(call => [call.action, call.data.taskId]),
         [['cancel', old.device_task_id], ['create', replacement.device_task_id]]);
       await worker.onResult('dog-001', { taskId: old.device_task_id, status: 'completed' });
@@ -79,7 +79,7 @@ test('version replacement keeps the old slot reserved until device cancellation 
       await worker.tick();
       const [tomorrow] = await service.runs(scheduleId);
       assert.equal(tomorrow.schedule_version, 2);
-      const lateChange = await service.makeProposal({ ...create('4-3'), scheduleId, baseVersion: 2 });
+      const lateChange = await service.makeProposal({ ...create('pt-leaves-001'), scheduleId, baseVersion: 2 });
       await service.confirm(lateChange.id);
       offline = true;
       now = new Date(+tomorrow.planned_at - 60_000);
@@ -104,11 +104,11 @@ test('daily schedules skip a nonexistent local time and run a repeated local tim
 
 test('scheduled explicit names stay bound across scope, alias and display-name changes', () => {
   const current = structuredClone(catalog);
-  const prepared = prepareInspection({ timing: 'immediate', routeScopeArea: '咖啡厅',
-    route: { selectors: [{ mode: 'explicit', points: ['咖啡厅'] }] }, detections: ['leaves'] }, current, 'dog-001');
-  const config = { routeSnapshot: {}, command: prepared.command, params: { ...prepared.draft, routeScopeArea: '东门' } };
-  Object.assign(current.points.find(p => p.id === '1-3'), { name: '新咖啡馆', aliases: [] });
-  assert.deepEqual(scheduledRoute(config, current, 'dog-001').locations.map(p => [p.point_id, p.name]), [['1-3', '新咖啡馆']]);
+  const prepared = prepareInspection({ timing: 'immediate', routeScopeArea: '默认区域1',
+    route: { selectors: [{ mode: 'explicit', points: ['巡检点001-落叶'] }] }, detections: ['leaves'] }, current, 'dog-001');
+  const config = { routeSnapshot: {}, command: prepared.command, params: { ...prepared.draft, routeScopeArea: '其他区域' } };
+  Object.assign(current.points.find(p => p.id === 'pt-leaves-001'), { name: '新落叶点001', aliases: [] });
+  assert.deepEqual(scheduledRoute(config, current, 'dog-001').locations.map(p => [p.point_id, p.name]), [['pt-leaves-001', '新落叶点001']]);
 });
 
 test('recurring selectors include new points, record changes once, and skip an empty route',
@@ -127,35 +127,35 @@ test('recurring selectors include new points, record changes once, and skip an e
       return { taskId: data.taskId, status: action === 'create' ? 'queued' : 'completed' };
     } }, () => now, loadCatalog);
     try {
-      const route = { selectors: [{ mode: 'all', filters: { area: ['喷泉'] } }] };
+      const route = { selectors: [{ mode: 'all', filters: { area: ['默认区域1'], detection: ['leaves'] } }] };
       const endsOn = new Date(+first + 30 * 86400_000).toISOString().slice(0, 10);
       const preview = await service.makeProposal({ deviceId: 'dog-001', recurrence: { cron: '0 8 * * *', timeZone: 'Etc/UTC',
         startsOn: first.toISOString().slice(0, 10), endsOn }, params: { route, detections: ['leaves'] } });
-      assert.deepEqual(preview.details.points, ['篮球场过道', '国旗杆']);
+      assert.deepEqual(preview.details.points, ['巡检点001-落叶', '巡检点002-落叶']);
       assert.equal(preview.details.dynamicRoute, true);
-      const extra = { ...current.points.find(p => p.id === '3-3'), id: '6-3', point_id: '6-3', name: '充电桩区', number: '6-3', aliases: ['6-3'] };
+      const extra = { ...current.points.find(p => p.id === 'pt-leaves-002'), id: 'pt-leaves-003', point_id: 'pt-leaves-003', name: '巡检点003-落叶', number: 'pt-leaves-003', aliases: ['003落叶'] };
       current.points.push(extra);
       const renewed = await service.confirm(preview.id);
       assert.ok(renewed.preview);
-      assert.deepEqual(renewed.preview.details.points, ['篮球场过道', '国旗杆', '充电桩区']);
+      assert.deepEqual(renewed.preview.details.points, ['巡检点001-落叶', '巡检点002-落叶', '巡检点003-落叶']);
       const { scheduleId } = await service.confirm(renewed.preview.id);
       current.points.splice(-1, 1);
       await worker.tick();
-      assert.deepEqual((await service.runs(scheduleId))[0].route_snapshot.removed, ['充电桩区']);
+      assert.deepEqual((await service.runs(scheduleId))[0].route_snapshot.removed, ['巡检点003-落叶']);
       current.points.push(extra);
       now = new Date(first);
       await worker.tick();
-      assert.deepEqual((await service.runs(scheduleId))[0].route_snapshot.added, ['充电桩区']);
-      assert.deepEqual((await service.runs(scheduleId))[1].route_snapshot.resolved_points, ['2-3', '3-3']);
-      assert.deepEqual(calls.at(-1).points.map(point => point.pointId), ['2-3', '3-3', '6-3']);
+      assert.deepEqual((await service.runs(scheduleId))[0].route_snapshot.added, ['巡检点003-落叶']);
+      assert.deepEqual((await service.runs(scheduleId))[1].route_snapshot.resolved_points, ['pt-leaves-001', 'pt-leaves-002']);
+      assert.deepEqual(calls.at(-1).points.map(point => point.pointId), ['pt-leaves-001', 'pt-leaves-002', 'pt-leaves-003']);
       now = new Date(+first + 86400_000);
       await worker.tick();
       assert.deepEqual((await service.runs(scheduleId))[0].route_snapshot.added, []);
-      current.points.find(point => point.id === '3-3').status = 'disabled';
+      current.points.find(point => point.id === 'pt-leaves-002').status = 'disabled';
       now = new Date(+first + 2 * 86400_000);
       await worker.tick();
-      assert.deepEqual((await service.runs(scheduleId))[0].route_snapshot.removed, ['国旗杆']);
-      current.points.filter(point => point.regions?.includes('喷泉')).forEach(point => { point.status = 'disabled'; });
+      assert.deepEqual((await service.runs(scheduleId))[0].route_snapshot.removed, ['巡检点002-落叶']);
+      current.points.filter(point => point.capabilities?.includes('leaves')).forEach(point => { point.status = 'disabled'; });
       now = new Date(+first + 3 * 86400_000);
       await worker.tick();
       const [last] = await service.runs(scheduleId);
@@ -164,7 +164,7 @@ test('recurring selectors include new points, record changes once, and skip an e
       assert.ok(!calls.some(call => call.taskId === last.device_task_id));
       const { rows: notices } = await store.pool.query(`SELECT detail FROM inspection_schedule_audit
         WHERE schedule_id=$1 AND event='run_notice'`, [scheduleId]);
-      assert.equal(notices.filter(item => item.detail.text.includes('新增点位：充电桩区')).length, 1);
+      assert.equal(notices.filter(item => item.detail.text.includes('新增点位：巡检点003-落叶')).length, 1);
       assert.ok(notices.some(item => item.detail.text.includes('任务未下发')));
       const rule = (await service.list()).find(item => item.id === scheduleId);
       assert.deepEqual(rule.config.params.route, route);
@@ -396,7 +396,7 @@ test('Category 1 daily schedule dispatches once at activation, supports skip-onc
     device_task_id: taskId, device_sync_state: 'pending_sync', pending_cancel_task_id: null,
     pending_skip_days: [], blocked_days: [], failures: 0,
     next_planned_at: new Date('2026-12-05T00:00:00Z'),
-    config: { timing, is_daily: true, command: { points: [{ pointId: '1-1', detections: ['window'] }], global_detections: [], count: 1, priority: 'normal' } }
+    config: { timing, is_daily: true, command: { points: [{ pointId: 'pt-window-001', lng: 117.223005, lat: 39.085699, detections: ['window'] }], global_detections: [], count: 1, priority: 'normal' } }
   });
 
   // 1. Before startsOn - 1d: must NOT dispatch early
@@ -434,12 +434,12 @@ test('Category 1 daily schedule dispatches once at activation, supports skip-onc
 
   // 4. Async task-event archives daily execution into inspection_schedule_runs data area
   await worker.onResult('dog-001', {
-    taskId, status: 'completed', executed_at: '2026-12-05T08:00:00+08:00', results: ['第 1 站 105号楼南侧西：窗户已关闭']
+    taskId, status: 'completed', executed_at: '2026-12-05T08:00:00+08:00', results: ['第 1 站 巡检点001-窗户：窗户已关闭']
   });
   const archived = [...mock.runs.values()].find(r => r.execution_key?.includes('2026-12-05'));
   assert.ok(archived);
   assert.equal(archived.state, 'completed');
-  assert.deepEqual(archived.results, ['第 1 站 105号楼南侧西：窗户已关闭']);
+  assert.deepEqual(archived.results, ['第 1 站 巡检点001-窗户：窗户已关闭']);
 
   // 5. Whole-rule cancel sends cancel_scope: 'all'
   const rule = mock.schedules.get(ruleId);
@@ -459,7 +459,7 @@ test('Category 2b non-daily schedule pre-dispatches with unique taskId per run, 
     async call(_deviceId, action, data) {
       calls.push({ action, data });
       if (action === 'create') return { taskId: data.taskId, status: 'queued' };
-      if (action === 'status') return { taskId: data.taskId, status: 'completed', results: ['东门正常'], progress: 100 };
+      if (action === 'status') return { taskId: data.taskId, status: 'completed', results: ['巡检点001-落叶正常'], progress: 100 };
       if (action === 'cancel') return { taskId: data.taskId, status: 'canceled' };
       throw new Error(`Unexpected action ${action}`);
     }
@@ -471,7 +471,7 @@ test('Category 2b non-daily schedule pre-dispatches with unique taskId per run, 
     device_task_id: null, device_sync_state: null, pending_cancel_task_id: null,
     pending_skip_days: [], blocked_days: [], failures: 0,
     next_planned_at: new Date('2026-12-30T20:00:00Z'),
-    config: { timing, is_daily: false, command: { points: [{ pointId: '4-3', detections: [] }], global_detections: ['leaves'], count: 1, priority: 'normal' } }
+    config: { timing, is_daily: false, command: { points: [{ pointId: 'pt-leaves-001', lng: 117.221985, lat: 39.085628, detections: ['leaves'] }], global_detections: [], count: 1, priority: 'normal' } }
   });
 
   // 1. Dec 29 20:00Z -> pre-dispatches Dec 30 run with unique agt_ taskId
@@ -496,7 +496,7 @@ test('Category 2b non-daily schedule pre-dispatches with unique taskId per run, 
   const statusCall = calls.find(c => c.action === 'status');
   assert.deepEqual(statusCall.data, { taskId: run1.device_task_id, limit: 1 });
   assert.equal(mock.runs.get(run1.id).state, 'completed');
-  assert.deepEqual(mock.runs.get(run1.id).results, ['东门正常']);
+  assert.deepEqual(mock.runs.get(run1.id).results, ['巡检点001-落叶正常']);
 
   // 3. Jan 1 -> rule expires naturally without calling cancel on device
   const callsBeforeExpiry = calls.length;

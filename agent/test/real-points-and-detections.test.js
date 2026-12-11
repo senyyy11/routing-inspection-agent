@@ -10,6 +10,7 @@ import {
   regionsOf,
   runtimeCatalog
 } from '../backend/catalog.js';
+import { encodeRequest } from '../backend/protocol/adapter.js';
 import { migratePoints, readPointCatalog } from '../backend/store/point-store.js';
 import { expandRoute } from '../agent/route/route-selector.js';
 import { changedLocation } from '../agent/semantic/location-resolver.js';
@@ -24,144 +25,251 @@ const newSession = (deviceId = 'dog-001') => ({
   draftVersion: 0
 });
 
-test('1. multi-region expansion deduplicates shared points in order (篮球场 + 喷泉 -> 1-3 -> 2-3 -> 3-3)', () => {
-  const p23 = catalog.points.find(p => p.id === '2-3');
-  assert.equal(p23.name, '篮球场过道');
-  assert.equal(p23.description, '篮球场与喷泉连接过道');
-  assert.deepEqual(regionsOf(p23), ['喷泉', '篮球场']);
+const EXPECTED_DEFAULT_ROUTE_IDS = [
+  'pt-window-001',
+  'pt-window-002',
+  'pt-window-003',
+  'pt-leaves-001',
+  'pt-leaves-002',
+  'pt-window-004',
+  'pt-window-005',
+  'pt-window-006',
+  'pt-parking-001',
+  'pt-parking-002',
+  'pt-parking-003'
+];
 
-  const expanded = expandRoute(
-    { selectors: [{ mode: 'all', filters: { area: ['篮球场', '喷泉'] } }] },
-    catalog,
-    'dog-001'
-  );
-  assert.equal(expanded.error, undefined);
-  assert.deepEqual(expanded.points.map(p => p.pointId), ['1-3', '2-3', '3-3']);
-  assert.deepEqual(expanded.locations.map(p => p.name), ['咖啡厅', '篮球场过道', '国旗杆']);
+test('1. catalog defines 15 points in 默认区域1 with lng/lat coords, 3 point capabilities, fire always-on, and 11-point default_1 route', () => {
+  assert.equal(pointSeeds.length, 15);
+  assert.equal(catalog.points.length, 15);
+
+  for (const pt of catalog.points) {
+    assert.deepEqual(regionsOf(pt), ['默认区域1']);
+    assert.equal(Number.isFinite(pt.coords?.lng), true, `${pt.id} missing coords.lng`);
+    assert.equal(Number.isFinite(pt.coords?.lat), true, `${pt.id} missing coords.lat`);
+    assert.equal(pt.lng, pt.coords.lng);
+    assert.equal(pt.lat, pt.coords.lat);
+  }
+
+  const waypoints = ['wp-001', 'wp-002', 'wp-003', 'wp-004'];
+  const windowPoints = ['pt-window-001', 'pt-window-002', 'pt-window-003', 'pt-window-004', 'pt-window-005', 'pt-window-006'];
+  const leavesPoints = ['pt-leaves-001', 'pt-leaves-002'];
+  const parkingPoints = ['pt-parking-001', 'pt-parking-002', 'pt-parking-003'];
+
+  for (const id of waypoints) assert.deepEqual(capabilitiesOf(catalog.points.find(p => p.id === id)), []);
+  for (const id of windowPoints) assert.deepEqual(capabilitiesOf(catalog.points.find(p => p.id === id)), ['window']);
+  for (const id of leavesPoints) assert.deepEqual(capabilitiesOf(catalog.points.find(p => p.id === id)), ['leaves']);
+  for (const id of parkingPoints) assert.deepEqual(capabilitiesOf(catalog.points.find(p => p.id === id)), ['parking']);
+
+  assert.equal(detectionCatalog.window.scope, 'point');
+  assert.equal(detectionCatalog.leaves.scope, 'point');
+  assert.equal(detectionCatalog.parking.scope, 'point');
+  assert.equal(detectionCatalog.fire.scope, 'always_on');
+  assert.equal(detectionCatalog.fire.defaultOn, true);
+  assert.deepEqual(Object.keys(detections).sort(), ['fire', 'leaves', 'parking', 'window']);
+
+  assert.equal(defaultRoutes.length, 1);
+  assert.equal(defaultRoutes[0].id, 'default_1');
+  assert.deepEqual(defaultRoutes[0].points, EXPECTED_DEFAULT_ROUTE_IDS);
+  assert.deepEqual(catalog.defaultRoute, EXPECTED_DEFAULT_ROUTE_IDS);
+  for (const wp of waypoints) {
+    assert.equal(defaultRoutes[0].points.includes(wp), false);
+  }
 });
 
-test('2. two default routes expand when specified and prompt disambiguation when omitted', async () => {
-  const r1 = expandRoute({ selectors: [{ mode: 'default_route', route_id: 'default_1' }] }, catalog, 'dog-001');
-  assert.equal(r1.error, undefined);
-  assert.deepEqual(r1.points.map(p => p.pointId), ['1-1', '2-1', '3-1', '4-1', '5-1', '6-1']);
-
-  const r2 = expandRoute({ selectors: [{ mode: 'default_route', route_name: '默认路线2' }] }, catalog, 'dog-001');
-  assert.equal(r2.error, undefined);
-  assert.deepEqual(r2.points.map(p => p.pointId), ['1-2', '2-2', '3-2', '4-1', '5-1', '6-1']);
+test('2. default_1 route without specified detections auto-runs all 11 points by capability and serializes wire format cleanly', async () => {
+  const expanded = expandRoute({ selectors: [{ mode: 'default_route' }] }, catalog, 'dog-001');
+  assert.equal(expanded.error, undefined);
+  assert.deepEqual(expanded.points.map(p => p.pointId), EXPECTED_DEFAULT_ROUTE_IDS);
 
   const session = newSession();
-  const ambiguous = await handle(session, {
+  const reply = await handle(session, {
     intent: 'create',
     mode: 'new',
-    route: { selectors: [{ mode: 'default_route' }] }
+    route: { selectors: [{ mode: 'default_route' }] },
+    timing: 'immediate'
   }, {}, catalog);
-  assert.equal(ambiguous.errorCode, 'DEFAULT_ROUTE_AMBIGUOUS');
-  assert.equal(ambiguous.proposal, undefined);
-  assert.equal(ambiguous.slotOptions.length, 2);
-  assert.match(ambiguous.slotOptions[0].label, /默认路线1/);
-  assert.match(ambiguous.slotOptions[1].label, /默认路线2/);
+
+  assert.equal(reply.errorCode, undefined);
+  assert.ok(reply.proposal, 'default_1 without detections should directly produce a submit proposal');
+  const prepared = prepareInspection(reply.proposal.draft, catalog, 'dog-001');
+  assert.equal(prepared.routeError, undefined);
+  assert.equal(prepared.command.points.length, 11);
+  assert.deepEqual(prepared.command.global_detections, []);
+
+  const byId = new Map(catalog.points.map(p => [p.id, p]));
+  for (const pt of prepared.command.points) {
+    const expectedCap = byId.get(pt.pointId).capabilities;
+    assert.deepEqual(pt.detections, expectedCap);
+    assert.equal(pt.lng, byId.get(pt.pointId).lng);
+    assert.equal(pt.lat, byId.get(pt.pointId).lat);
+  }
+
+  // Verify MQTT create wire format: point: [lng, lat], detections: string, global_detections: "", no lat/lng/pointId
+  const encoded = encodeRequest('create', prepared.command, { requestId: 'req-default-all', now: 1_893_456_000_000 });
+  assert.equal(encoded.payload.global_detections, '');
+  assert.equal(encoded.payload.points.length, 11);
+  encoded.payload.points.forEach((wirePt, index) => {
+    const src = byId.get(EXPECTED_DEFAULT_ROUTE_IDS[index]);
+    assert.deepEqual(wirePt, {
+      point: [src.coords.lng, src.coords.lat],
+      detections: src.capabilities[0]
+    });
+    assert.equal('lat' in wirePt, false);
+    assert.equal('lng' in wirePt, false);
+    assert.equal('pointId' in wirePt, false);
+  });
 });
 
-test('3. missing task_detections prompts dynamically with 4 options for window-capable routes and 2 for non-window routes', async () => {
-  const sWindow = newSession();
-  const askWindow = await handle(sWindow, {
-    intent: 'create',
-    mode: 'new',
-    route: { selectors: [{ mode: 'all', filters: { area: ['105号楼'] } }] }
-  }, {}, catalog);
-  assert.equal(askWindow.proposal, undefined);
-  assert.deepEqual(sWindow.taskDraft.missing, ['task_detections']);
-  assert.equal(askWindow.slotOptions.length, 4);
-  assert.ok(askWindow.slotOptions.some(o => o.label.includes('开关窗')));
-  assert.ok(askWindow.slotOptions.some(o => o.label.includes('落叶')));
-  assert.ok(askWindow.slotOptions.some(o => o.label.includes('常规')));
-
-  const sNoWindow = newSession();
-  const askNoWindow = await handle(sNoWindow, {
-    intent: 'create',
-    mode: 'new',
-    route: { selectors: [{ mode: 'explicit', points: ['东门'] }] }
-  }, {}, catalog);
-  assert.equal(askNoWindow.proposal, undefined);
-  assert.deepEqual(sNoWindow.taskDraft.missing, ['task_detections']);
-  assert.equal(askNoWindow.slotOptions.length, 2);
-  assert.ok(!askNoWindow.slotOptions.some(o => o.label.includes('开关窗')));
-  assert.ok(askNoWindow.slotOptions.some(o => o.label.includes('落叶')));
-  assert.ok(askNoWindow.slotOptions.some(o => o.label.includes('常规')));
-});
-
-test('4. point-level window detection validates capabilities and emits detections arrays cleanly', () => {
-  const ok = prepareInspection({
-    route: { selectors: [{ mode: 'all', filters: { area: ['106号楼'] } }] },
+test('3. default_1 route with window-only detection sets window on 6 window points and "" on the other 5 in wire format', () => {
+  const prepared = prepareInspection({
+    route: { selectors: [{ mode: 'default_route' }] },
     detections: ['window'],
     timing: 'immediate'
   }, catalog, 'dog-001');
-  assert.equal(ok.routeError, undefined);
-  assert.deepEqual(ok.command.points, [
-    { pointId: '1-2', detections: ['window'] },
-    { pointId: '2-2', detections: ['window'] },
-    { pointId: '3-2', detections: ['window'] }
-  ]);
-  assert.deepEqual(ok.command.global_detections, []);
 
-  const bad = prepareInspection({
-    route: { selectors: [{ mode: 'explicit', points: ['咖啡厅'] }] },
+  assert.equal(prepared.routeError, undefined);
+  assert.equal(prepared.command.points.length, 11);
+  assert.deepEqual(prepared.command.global_detections, []);
+  assert.ok(prepared.notices?.some(n => n.code === 'POINT_CAPABILITY_SCOPED'));
+
+  const windowCount = prepared.command.points.filter(p => p.detections.includes('window')).length;
+  const emptyCount = prepared.command.points.filter(p => p.detections.length === 0).length;
+  assert.equal(windowCount, 6);
+  assert.equal(emptyCount, 5);
+
+  const byId = new Map(catalog.points.map(p => [p.id, p]));
+  for (const pt of prepared.command.points) {
+    const isWindow = pt.pointId.startsWith('pt-window-');
+    assert.deepEqual(pt.detections, isWindow ? ['window'] : []);
+  }
+
+  const encoded = encodeRequest('create', prepared.command, { requestId: 'req-default-win', now: 1_893_456_000_000 });
+  assert.equal(encoded.payload.global_detections, '');
+  encoded.payload.points.forEach((wirePt, index) => {
+    const id = EXPECTED_DEFAULT_ROUTE_IDS[index];
+    const src = byId.get(id);
+    assert.deepEqual(wirePt, {
+      point: [src.coords.lng, src.coords.lat],
+      detections: id.startsWith('pt-window-') ? 'window' : ''
+    });
+  });
+});
+
+test('4. point-level capability validation, mixed explicit detections, and missing task_detections prompts work cleanly', async () => {
+  const badCap = prepareInspection({
+    route: { selectors: [{ mode: 'explicit', points: ['巡检点001-窗户'] }] },
+    detections: ['leaves'],
+    timing: 'immediate'
+  }, catalog, 'dog-001');
+  assert.equal(badCap.routeError?.code, 'POINT_DETECTION');
+  assert.match(badCap.text, /巡检点001-窗户.*暂不支持落叶检测/);
+
+  const badWaypoint = prepareInspection({
+    route: { selectors: [{ mode: 'explicit', points: ['001起点'] }] },
     detections: ['window'],
     timing: 'immediate'
   }, catalog, 'dog-001');
-  assert.equal(bad.routeError?.code, 'POINT_DETECTION');
-  assert.match(bad.text, /咖啡厅.*不支持开关窗/);
+  assert.equal(badWaypoint.routeError?.code, 'POINT_DETECTION');
+  assert.match(badWaypoint.text, /001起点.*暂不支持窗户检测/);
 
   const mixed = prepareInspection({
     route: {
       selectors: [{
         mode: 'explicit',
         order: 'as_given',
-        points: [{ point: '105号楼南侧西', detection: 'window' }, { point: '东门' }]
+        points: [
+          { point: '巡检点001-窗户', detection: 'window' },
+          { point: '巡检点001-落叶', detection: 'leaves' },
+          { point: '巡检点001-车位', detection: 'parking' },
+          { point: '002途径点' }
+        ]
       }]
     },
     timing: 'immediate'
   }, catalog, 'dog-001');
   assert.equal(mixed.routeError, undefined);
-  assert.deepEqual(mixed.command.points, [
-    { pointId: '1-1', detections: ['window'] },
-    { pointId: '4-3', detections: [] }
+  assert.deepEqual(mixed.command.points.map(p => [p.pointId, p.detections]), [
+    ['pt-window-001', ['window']],
+    ['pt-leaves-001', ['leaves']],
+    ['pt-parking-001', ['parking']],
+    ['wp-002', []]
   ]);
   assert.deepEqual(mixed.command.global_detections, []);
+  assert.equal(changedLocation(mixed.command.points, catalog.points, 'dog-001'), undefined);
+
+  // Non-default region route without detections prompts with all 3 point capabilities + all-in-one + routine
+  const session = newSession();
+  const ask = await handle(session, {
+    intent: 'create',
+    mode: 'new',
+    route: { selectors: [{ mode: 'all', filters: { area: ['默认区域1'] } }] }
+  }, {}, catalog);
+  assert.equal(ask.proposal, undefined);
+  assert.deepEqual(session.taskDraft.missing, ['task_detections']);
+  assert.ok(ask.slotOptions.some(o => o.label.includes('按各点位能力全部执行')));
+  assert.ok(ask.slotOptions.some(o => o.label.includes('窗户检测')));
+  assert.ok(ask.slotOptions.some(o => o.label.includes('落叶检测')));
+  assert.ok(ask.slotOptions.some(o => o.label.includes('车位检测')));
+  assert.ok(ask.slotOptions.some(o => o.label.includes('常规')));
 });
 
-test('5. global leaves detection goes to global_detections only and adds scope notice when requested on a single point', () => {
-  const areaLeaves = prepareInspection({
-    route: { selectors: [{ mode: 'all', filters: { area: ['篮球场', '喷泉'] } }] },
-    detections: ['leaves'],
-    timing: 'immediate'
-  }, catalog, 'dog-001');
-  assert.equal(areaLeaves.routeError, undefined);
-  assert.deepEqual(areaLeaves.command.global_detections, ['leaves']);
-  assert.deepEqual(areaLeaves.command.points, [
-    { pointId: '1-3', detections: [] },
-    { pointId: '2-3', detections: [] },
-    { pointId: '3-3', detections: [] }
-  ]);
+test('5. global detection mechanism is retained for future global capabilities and unsupported detections are intercepted', async () => {
+  // Default catalog has no enabled global capability; unknown detection is intercepted
+  const unknownSession = newSession();
+  const blocked = await handle(unknownSession, {
+    intent: 'create',
+    mode: 'new',
+    route: { selectors: [{ mode: 'explicit', points: ['001起点'] }] },
+    detections: ['illegal_parking']
+  }, {}, catalog);
+  assert.equal(blocked.errorCode, 'UNSUPPORTED_DETECTION');
+  assert.equal(blocked.proposal, undefined);
 
-  const singlePointLeaves = prepareInspection({
-    route: { selectors: [{ mode: 'explicit', points: [{ point: '咖啡厅', detection: 'leaves' }] }] },
+  // Future catalog with enabled global capabilities exercises single-global dispatch, scope notice, wire serialization, and >1 conflict
+  const futureCatalog = {
+    ...catalog,
+    detectionCatalog: {
+      ...detectionCatalog,
+      thermal: { code: 'thermal', name: '热成像异常', scope: 'global', enabled: true, defaultOn: false },
+      odor: { code: 'odor', name: '气体异味', scope: 'global', enabled: true, defaultOn: false }
+    },
+    detections: {
+      ...detections,
+      thermal: '热成像异常',
+      odor: '气体异味'
+    }
+  };
+
+  const singleGlobal = prepareInspection({
+    route: { selectors: [{ mode: 'explicit', points: [{ point: '001起点', detection: 'thermal' }] }] },
     timing: 'immediate'
-  }, catalog, 'dog-001');
-  assert.equal(singlePointLeaves.routeError, undefined);
-  assert.deepEqual(singlePointLeaves.command.global_detections, ['leaves']);
-  assert.deepEqual(singlePointLeaves.command.points, [{ pointId: '1-3', detections: [] }]);
-  assert.ok(singlePointLeaves.notices?.some(n => n.code === 'GLOBAL_DETECTION_SCOPE'));
+  }, futureCatalog, 'dog-001');
+  assert.equal(singleGlobal.routeError, undefined);
+  assert.deepEqual(singleGlobal.command.global_detections, ['thermal']);
+  assert.deepEqual(singleGlobal.command.points.map(p => p.detections), [[]]);
+  assert.ok(singleGlobal.notices?.some(n => n.code === 'GLOBAL_DETECTION_SCOPE'));
+
+  const encoded = encodeRequest('create', singleGlobal.command, { requestId: 'req-global', now: 1_893_456_000_000 });
+  assert.equal(encoded.payload.global_detections, 'thermal');
+  assert.deepEqual(encoded.payload.points, [{ point: [117.223394, 39.085713], detections: '' }]);
+
+  const conflict = prepareInspection({
+    route: { selectors: [{ mode: 'default_route' }] },
+    detections: ['thermal', 'odor'],
+    timing: 'immediate'
+  }, futureCatalog, 'dog-001');
+  assert.equal(conflict.routeError?.code, 'GLOBAL_DETECTION_CONFLICT');
 });
 
 test('6. always-on fire detection is never dispatched and disable_fire is rejected', async () => {
   const preparedFire = prepareInspection({
-    route: { selectors: [{ mode: 'explicit', points: ['东门'] }] },
+    route: { selectors: [{ mode: 'explicit', points: ['001起点'] }] },
     detections: ['fire'],
     timing: 'immediate'
   }, catalog, 'dog-001');
   assert.equal(preparedFire.routeError, undefined);
-  assert.deepEqual(preparedFire.command.points, [{ pointId: '4-3', detections: [] }]);
+  assert.deepEqual(preparedFire.command.points.map(p => p.detections), [[]]);
   assert.deepEqual(preparedFire.command.global_detections, []);
   assert.ok(preparedFire.notices?.some(n => n.code === 'FIRE_ALWAYS_ON'));
 
@@ -169,7 +277,7 @@ test('6. always-on fire detection is never dispatched and disable_fire is reject
   const fireTask = await handle(session, {
     intent: 'create',
     mode: 'new',
-    route: { selectors: [{ mode: 'explicit', points: ['东门'] }] },
+    route: { selectors: [{ mode: 'explicit', points: ['001起点'] }] },
     detections: ['fire'],
     timing: 'immediate'
   }, {}, catalog);
@@ -182,7 +290,7 @@ test('6. always-on fire detection is never dispatched and disable_fire is reject
   const blocked = await handle(disableSession, {
     intent: 'create',
     mode: 'new',
-    route: { selectors: [{ mode: 'explicit', points: ['东门'] }] },
+    route: { selectors: [{ mode: 'explicit', points: ['001起点'] }] },
     disable_fire: true
   }, {}, catalog);
   assert.equal(blocked.errorCode, 'FIRE_CANNOT_DISABLE');
@@ -190,86 +298,50 @@ test('6. always-on fire detection is never dispatched and disable_fire is reject
   assert.match(blocked.text, /火情.*默认.*无法关闭/);
 });
 
-test('7. reserved illegal_parking is excluded from enabled detections and intercepted on request', async () => {
-  assert.equal(detectionCatalog.illegal_parking.enabled, false);
-  assert.equal(detectionCatalog.illegal_parking.scope, 'global');
-  assert.equal(Object.hasOwn(detections, 'illegal_parking'), false);
-  assert.equal(Object.hasOwn(detections, 'crowd'), false);
-  assert.equal(Object.hasOwn(detections, 'smoke'), false);
-
-  const session = newSession();
-  const blocked = await handle(session, {
-    intent: 'create',
-    mode: 'new',
-    route: { selectors: [{ mode: 'explicit', points: ['东门'] }] },
-    detections: ['illegal_parking']
-  }, {}, catalog);
-  assert.equal(blocked.errorCode, 'UNSUPPORTED_DETECTION');
-  assert.equal(blocked.proposal, undefined);
-  assert.match(blocked.text, /车辆违停.*暂不支持/);
-});
-
-test('8. optional coordinates work without lat/lng and validate cleanly when present', () => {
-  const noCoords = prepareInspection({
-    route: { selectors: [{ mode: 'explicit', points: ['105号楼南侧西'] }] },
-    detections: ['window'],
-    timing: 'immediate'
-  }, catalog, 'dog-001');
-  assert.equal(noCoords.routeError, undefined);
-  assert.equal('lat' in noCoords.command.points[0], false);
-  assert.equal('lng' in noCoords.command.points[0], false);
-  assert.equal(changedLocation(noCoords.command.points, catalog.points, 'dog-001'), undefined);
-
-  const withCoordsCatalog = structuredClone(catalog);
-  const p = withCoordsCatalog.points.find(item => item.id === '1-1');
-  p.coords = { lat: 39.105, lng: 117.105 };
-  p.lat = 39.105;
-  p.lng = 117.105;
-  const withCoords = prepareInspection({
-    route: { selectors: [{ mode: 'explicit', points: ['105号楼南侧西'] }] },
-    detections: ['window'],
-    timing: 'immediate'
-  }, withCoordsCatalog, 'dog-001');
-  assert.equal(withCoords.routeError, undefined);
-  assert.equal(withCoords.command.points[0].lat, 39.105);
-  assert.equal(withCoords.command.points[0].lng, 117.105);
-  assert.equal(changedLocation(withCoords.command.points, withCoordsCatalog.points, 'dog-001'), undefined);
-});
-
-test('9. live/demo catalogs stay in sync and migratePoints replaces legacy p1~p8 with 14 real points', async () => {
+test('7. live/demo catalogs stay in sync and migratePoints cleans legacy p1~p8 and 1-1~5-3 then writes 15 new points', async () => {
   const live = runtimeCatalog({ GATEWAY_DEVICES: JSON.stringify([{ id: 'dog-001', name: '现场一号狗' }]) });
   assert.equal(live.environment, 'live');
-  assert.equal(live.points.length, 14);
-  assert.equal(live.defaultRoutes.length, 2);
-  assert.deepEqual(live.defaultRoute, defaultRoutes[0].points);
+  assert.equal(live.points.length, 15);
+  assert.equal(live.defaultRoutes.length, 1);
+  assert.deepEqual(live.defaultRoute, EXPECTED_DEFAULT_ROUTE_IDS);
   assert.deepEqual(live.detections, detections);
   assert.deepEqual(capabilitiesOf({ detection: 'window' }), ['window']);
-  assert.deepEqual(capabilitiesOf({ detection: 'leaves' }), []);
+  assert.deepEqual(capabilitiesOf({ detection: 'leaves' }), ['leaves']);
+  assert.deepEqual(capabilitiesOf({ detection: 'parking' }), ['parking']);
+  assert.deepEqual(capabilitiesOf({ detection: 'fire' }), []);
 
-  // Mock DB with legacy p1~p8 rows
-  const rows = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8'].map(id => ({
-    point_id: id, number: id, name: id, aliases: [], region: '东区', regions: [],
+  // Mock DB with both legacy p1~p8 and legacy 1-1~5-3 rows
+  const legacyIds = [
+    'p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8',
+    '1-1', '2-1', '3-1', '4-1', '5-1', '6-1',
+    '1-2', '2-2', '3-2',
+    '1-3', '2-3', '3-3', '4-3', '5-3'
+  ];
+  const rows = legacyIds.map((id, idx) => ({
+    point_id: id, number: id, name: id, aliases: [], region: '旧区域', regions: [],
     type: '楼宇', coords: { lat: 39.1, lng: 117.1 }, description: id, available_on: [],
-    status: 'enabled', detection: 'window', capabilities: [], sort_order: 1
+    status: 'enabled', detection: 'window', capabilities: [], sort_order: idx + 1
   }));
+
   const mockDb = {
     async query(sql, params = []) {
       const q = sql.replace(/\s+/g, ' ').trim();
       if (q.startsWith('CREATE TABLE') || q.startsWith('ALTER TABLE')) return { rows: [] };
       if (q.startsWith('SELECT COUNT(*)::int AS total')) {
-        const legacyIds = params[0];
+        const legacyParam = params[0];
+        const marker = params[1];
         return {
           rows: [{
             total: rows.length,
-            has_legacy: rows.some(r => legacyIds.includes(r.point_id)),
-            has_real: rows.some(r => r.point_id === '1-1')
+            has_legacy: rows.some(r => legacyParam.includes(r.point_id)),
+            has_real: rows.some(r => r.point_id === marker)
           }]
         };
       }
       if (q.startsWith('DELETE FROM inspection_points')) {
-        const legacyIds = params[0];
+        const legacyParam = params[0];
         for (let i = rows.length - 1; i >= 0; i--) {
-          if (legacyIds.includes(rows[i].point_id)) rows.splice(i, 1);
+          if (legacyParam.includes(rows[i].point_id)) rows.splice(i, 1);
         }
         return { rows: [] };
       }
@@ -301,27 +373,40 @@ test('9. live/demo catalogs stay in sync and migratePoints replaces legacy p1~p8
   };
 
   await migratePoints(mockDb, false);
-  assert.equal(rows.length, pointSeeds.length);
-  assert.ok(!rows.some(r => r.point_id.startsWith('p')));
-  assert.ok(rows.some(r => r.point_id === '1-1'));
+  assert.equal(rows.length, 15);
+  assert.equal(rows.some(r => legacyIds.includes(r.point_id)), false);
+  assert.ok(rows.some(r => r.point_id === 'wp-001'));
+  assert.ok(rows.some(r => r.point_id === 'pt-window-001'));
+  assert.ok(rows.some(r => r.point_id === 'pt-leaves-001'));
+  assert.ok(rows.some(r => r.point_id === 'pt-parking-003'));
 
   const loaded = await readPointCatalog(mockDb, live);
-  assert.equal(loaded.points.length, 14);
-  assert.equal(loaded.defaultRoutes.length, 2);
-  assert.deepEqual(loaded.defaultRoute, ['1-1', '2-1', '3-1', '4-1', '5-1', '6-1']);
+  assert.equal(loaded.points.length, 15);
+  assert.equal(loaded.defaultRoutes.length, 1);
+  assert.deepEqual(loaded.defaultRoute, EXPECTED_DEFAULT_ROUTE_IDS);
 });
 
-test('10. voice hotwords and homophone correction cover real points, regions, routes, and detections', () => {
+test('8. voice hotwords and homophone correction cover new points, region, default route, and detections', () => {
   const prompt = buildVoiceHotwordPrompt(catalog);
-  for (const term of ['105号楼', '106号楼', '篮球场过道', '国旗杆', '咖啡厅', '默认路线1', '默认路线2', '开关窗', '落叶', '火情', '车辆违停']) {
+  for (const term of [
+    '默认区域1',
+    '001起点',
+    '巡检点001-窗户',
+    '巡检点001-落叶',
+    '巡检点001-车位',
+    '默认路线',
+    '窗户检测',
+    '落叶检测',
+    '车位检测',
+    '火情检测'
+  ]) {
     assert.ok(prompt.includes(term), `Hotword prompt should include ${term}`);
   }
 
-  assert.equal(correctVoiceTranscript('去105好楼南侧西查开关窗', catalog).text, '去105号楼南侧西查开关窗');
-  assert.equal(correctVoiceTranscript('去幺零五号楼南侧西查开关窗', catalog).text, '去105号楼南侧西查开关窗');
-  assert.equal(correctVoiceTranscript('去幺〇五号楼查开关窗', catalog).text, '去105号楼查开关窗');
-  assert.equal(correctVoiceTranscript('去幺零六号楼北侧东查开关窗', catalog).text, '去106号楼北侧东查开关窗');
-  assert.equal(correctVoiceTranscript('去兰球场过道看落叶', catalog).text, '去篮球场过道看落叶');
-  assert.equal(correctVoiceTranscript('去国奇杆巡检', catalog).text, '去国旗杆巡检');
-  assert.equal(correctVoiceTranscript('查一下车亮违停', catalog).text, '查一下车辆违停');
+  assert.equal(correctVoiceTranscript('去默任区域1巡检', catalog).text, '去默认区域1巡检');
+  assert.equal(correctVoiceTranscript('走默任路线', catalog).text, '走默认路线');
+  assert.equal(correctVoiceTranscript('去001创户查创户检测', catalog).text, '去001窗户查窗户检测');
+  assert.equal(correctVoiceTranscript('去001落夜查落夜检测', catalog).text, '去001落叶查落叶检测');
+  assert.equal(correctVoiceTranscript('去001车味查车味检测', catalog).text, '去001车位查车位检测');
+  assert.equal(correctVoiceTranscript('去幺号窗户看看', catalog).text, '去1号窗户看看');
 });

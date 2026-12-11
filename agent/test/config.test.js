@@ -111,7 +111,8 @@ test('loadConfig returns all legacy and upgrade defaults with minimal env', () =
       format: 'mp3',
       timeoutMs: 15000,
       maxChars: 400,
-      concurrency: 4
+      concurrency: 4,
+      speed: 1
     }
   });
   assert.deepEqual(cfg.ui, { devRebuild: false });
@@ -589,4 +590,115 @@ test('parseHost defaults to 127.0.0.1, accepts 0.0.0.0, and rejects whitespace',
   assert.equal(parseHost({ HOST: ' 0.0.0.0 ' }), '0.0.0.0');
   assert.throws(() => parseHost({ HOST: '127.0.0.1 0.0.0.0' }), /HOST/);
   assert.equal(loadConfig({ ...minimalValidEnv, HOST: '0.0.0.0' }).host, '0.0.0.0');
+});
+
+test('parseVoiceConfig supports dashscope explicit model/voice config, split providers, and wav-only validation', () => {
+  // DASHSCOPE_API_KEY alone without explicit model names stays silently disabled (no hidden default model)
+  const keyOnly = parseVoiceConfig({ DASHSCOPE_API_KEY: 'sk-dash-only' });
+  assert.equal(keyOnly.enabled, false);
+  assert.equal(keyOnly.asr.enabled, false);
+  assert.equal(keyOnly.tts.enabled, false);
+  assert.equal(keyOnly.asr.model, '');
+  assert.equal(keyOnly.tts.model, '');
+  assert.equal(keyOnly.tts.voice, '');
+
+  // Full explicit dashscope config enables both ASR and TTS
+  const fullDash = parseVoiceConfig({
+    DASHSCOPE_API_KEY: 'sk-dash-auto',
+    VOICE_ASR_MODEL: 'qwen3-asr-flash',
+    VOICE_TTS_MODEL: 'qwen3-tts-flash',
+    VOICE_TTS_VOICE: 'Cherry'
+  });
+  assert.equal(fullDash.enabled, true);
+  assert.equal(fullDash.asr.enabled, true);
+  assert.equal(fullDash.tts.enabled, true);
+  assert.equal(fullDash.asr.provider, 'dashscope');
+  assert.equal(fullDash.tts.provider, 'dashscope');
+  assert.equal(fullDash.asr.baseUrl, 'https://dashscope.aliyuncs.com');
+  assert.equal(fullDash.tts.baseUrl, 'https://dashscope.aliyuncs.com');
+  assert.equal(fullDash.asr.path, '/compatible-mode/v1/chat/completions');
+  assert.equal(fullDash.tts.path, '/api/v1/services/aigc/multimodal-generation/generation');
+  assert.equal(fullDash.asr.apiKey, 'sk-dash-auto');
+  assert.equal(fullDash.tts.apiKey, 'sk-dash-auto');
+  assert.equal(fullDash.asr.model, 'qwen3-asr-flash');
+  assert.equal(fullDash.tts.model, 'qwen3-tts-flash');
+  assert.equal(fullDash.tts.voice, 'Cherry');
+  assert.equal(fullDash.tts.format, 'wav');
+
+  // ASR-only dashscope config works cleanly without TTS model
+  const dashAsrOnly = parseVoiceConfig({
+    VOICE_PROVIDER: 'dashscope',
+    DASHSCOPE_API_KEY: 'sk-dash',
+    VOICE_ASR_MODEL: 'qwen3-asr-flash'
+  });
+  assert.equal(dashAsrOnly.enabled, true);
+  assert.equal(dashAsrOnly.asr.enabled, true);
+  assert.equal(dashAsrOnly.tts.enabled, false);
+
+  // Explicit VOICE_PROVIDER=dashscope without key stays silently disabled unless VOICE_ENABLED=true
+  const unsetDash = parseVoiceConfig({ VOICE_PROVIDER: 'dashscope' });
+  assert.equal(unsetDash.enabled, false);
+  assert.equal(unsetDash.asr.enabled, false);
+  assert.equal(unsetDash.tts.enabled, false);
+  assert.equal(unsetDash.tts.format, 'wav');
+
+  // Missing required fields throw clear errors
+  assert.throws(
+    () => parseVoiceConfig({ VOICE_PROVIDER: 'dashscope', VOICE_ENABLED: 'true' }),
+    /VOICE_API_KEY|DASHSCOPE_API_KEY/
+  );
+  assert.throws(
+    () => parseVoiceConfig({ VOICE_PROVIDER: 'dashscope', DASHSCOPE_API_KEY: 'sk-dash' }),
+    /VOICE_ASR_MODEL|VOICE_TTS_MODEL/
+  );
+  assert.throws(
+    () => parseVoiceConfig({ VOICE_PROVIDER: 'dashscope', DASHSCOPE_API_KEY: 'sk-dash', VOICE_TTS_MODEL: 'qwen3-tts-flash' }),
+    /VOICE_TTS_VOICE/
+  );
+
+  // Forced off overrides DASHSCOPE_API_KEY + models
+  const forcedOffDash = parseVoiceConfig({
+    DASHSCOPE_API_KEY: 'sk-dash',
+    VOICE_ASR_MODEL: 'qwen3-asr-flash',
+    VOICE_ENABLED: 'false'
+  });
+  assert.equal(forcedOffDash.enabled, false);
+
+  // Custom workspace baseUrl, models, voice, and split provider
+  const customDash = parseVoiceConfig({
+    VOICE_ASR_PROVIDER: 'dashscope',
+    VOICE_TTS_PROVIDER: 'openai-compat',
+    VOICE_ASR_BASE_URL: 'https://ws123.cn-beijing.maas.aliyuncs.com/',
+    VOICE_ASR_API_KEY: 'sk-asr-dash',
+    VOICE_ASR_MODEL: 'qwen3-asr-flash',
+    VOICE_TTS_BASE_URL: 'https://openrouter.ai/api/v1/',
+    VOICE_TTS_API_KEY: 'sk-or',
+    VOICE_TTS_MODEL: 'bytedance-seed/seed-tts-3-0',
+    VOICE_TTS_FORMAT: 'mp3'
+  });
+  assert.equal(customDash.enabled, true);
+  assert.equal(customDash.asr.provider, 'dashscope');
+  assert.equal(customDash.asr.baseUrl, 'https://ws123.cn-beijing.maas.aliyuncs.com');
+  assert.equal(customDash.tts.provider, 'openai-compat');
+  assert.equal(customDash.tts.format, 'mp3');
+
+  // DashScope TTS rejects mp3 format explicitly
+  assert.throws(
+    () => parseVoiceConfig({
+      DASHSCOPE_API_KEY: 'sk-dash',
+      VOICE_TTS_MODEL: 'qwen3-tts-flash',
+      VOICE_TTS_VOICE: 'Cherry',
+      VOICE_TTS_FORMAT: 'mp3'
+    }),
+    /VOICE_TTS_FORMAT/
+  );
+  assert.equal(
+    parseVoiceConfig({
+      DASHSCOPE_API_KEY: 'sk-dash',
+      VOICE_TTS_MODEL: 'qwen3-tts-flash',
+      VOICE_TTS_VOICE: 'Cherry',
+      VOICE_TTS_FORMAT: 'wav'
+    }).tts.format,
+    'wav'
+  );
 });

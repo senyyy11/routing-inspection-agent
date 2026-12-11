@@ -167,7 +167,7 @@ test('registerBuiltinTools registers all 8 read + 2 draft tools and never writes
   assert.equal(snap.data.state, 'busy');
   assert.deepEqual(snap.data.currentTask, { name: '105号楼巡检', status: 'running', priority: 'high', progress: 45 });
   assert.equal(snap.data.pendingCount, 0);
-  assert.match(snap.summary, /一号狗状态：busy，电量 86%/);
+  assert.match(snap.summary, /一号狗状态：任务中，电量 86%/);
 
   const alarms = await registry.execute('query_device_alarms', {}, ctx);
   assert.deepEqual(alarms.data.alarms, []);
@@ -175,34 +175,38 @@ test('registerBuiltinTools registers all 8 read + 2 draft tools and never writes
   const live = await registry.execute('query_task_live', { taskId: 'gw-1', kind: 'status' }, ctx);
   assert.equal(live.data.progress, 50);
 
-  const pts = await registry.execute('list_points', { region: '105号楼' }, ctx);
+  const pts = await registry.execute('list_points', { region: '默认区域1' }, ctx);
   assert.equal(pts.ok, true);
   assert.equal(pts.data.deviceId, 'dog-001');
   assert.equal(pts.data.deviceName, '一号狗');
-  assert.equal(pts.data.count, 6);
-  assert.deepEqual(pts.data.regions, ['105号楼']);
+  assert.equal(pts.data.count, 15);
+  assert.deepEqual(pts.data.regions, ['默认区域1']);
   assert.deepEqual(
     pts.data.detections.map(d => d.code).sort(),
-    ['fire', 'leaves', 'window']
+    ['fire', 'leaves', 'parking', 'window']
   );
-  assert.equal(pts.data.points.every(p => typeof p.detection === 'string' && p.capabilities.includes('window')), true);
-  assert.match(pts.data.capabilityNote, /开关窗/);
-  assert.match(pts.data.capabilityNote, /落叶/);
+  assert.equal(pts.data.points.every(p => typeof p.detection === 'string' && Array.isArray(p.capabilities)), true);
+  assert.equal(pts.data.points.filter(p => p.capabilities.includes('window')).length, 6);
+  assert.equal(pts.data.points.filter(p => p.capabilities.includes('leaves')).length, 2);
+  assert.equal(pts.data.points.filter(p => p.capabilities.includes('parking')).length, 3);
   assert.match(pts.data.capabilityNote, /火情/);
 
   const allPts = await registry.execute('list_points', {}, ctx);
   assert.equal(allPts.ok, true);
-  assert.equal(allPts.data.count, 14);
-  assert.equal(allPts.data.regions.length, 7);
-  assert.equal(allPts.data.detections.length, 3);
-  assert.ok(allPts.data.detections.some(d => d.code === 'window' && d.label === '开关窗'));
+  assert.equal(allPts.data.count, 15);
+  assert.equal(allPts.data.regions.length, 1);
+  assert.equal(allPts.data.detections.length, 4);
+  assert.ok(allPts.data.detections.some(d => d.code === 'window' && d.label === '窗户检测'));
+  assert.ok(allPts.data.detections.some(d => d.code === 'leaves' && d.label === '落叶检测'));
+  assert.ok(allPts.data.detections.some(d => d.code === 'parking' && d.label === '车位检测'));
+  assert.ok(allPts.data.detections.some(d => d.code === 'fire' && d.label === '火情检测'));
 
-  const byLabel = await registry.execute('list_points', { detection: '开关窗' }, ctx);
+  const byLabel = await registry.execute('list_points', { detection: '窗户检测' }, ctx);
   assert.equal(byLabel.ok, true);
-  assert.equal(byLabel.data.count, 9);
-  assert.ok(byLabel.data.detections.some(d => d.code === 'window' && d.label === '开关窗'));
+  assert.equal(byLabel.data.count, 6);
+  assert.ok(byLabel.data.detections.some(d => d.code === 'window' && d.label === '窗户检测'));
 
-  const resolved = await registry.execute('resolve_points', { query: '咖啡店' }, ctx);
+  const resolved = await registry.execute('resolve_points', { query: '1号窗户' }, ctx);
   assert.equal(resolved.data.status, 'resolved');
 
   const scheds = await registry.execute('query_schedules', {}, ctx);
@@ -214,7 +218,7 @@ test('registerBuiltinTools registers all 8 read + 2 draft tools and never writes
   const mem = await registry.execute('get_task_memory', {}, ctx);
   assert.equal(mem.data.count, 1);
 
-  const draftTask = await registry.execute('propose_task', { points: ['转角咖啡'], priority: 'high' }, ctx);
+  const draftTask = await registry.execute('propose_task', { points: ['巡检点001-窗户'], priority: 'high' }, ctx);
   assert.equal(draftTask.permission, 'draft');
   assert.equal(draftTask.data.proposalOnly, true);
 
@@ -530,9 +534,30 @@ test('verifyNumericFacts catches fabricated numbers and triggers deterministic t
 
   assert.equal(loopRes.factFallback, true);
   assert.deepEqual(loopRes.ungroundedNumbers, ['99']);
+  assert.match(loopRes.result.text, /空闲/);
   assert.match(loopRes.result.text, /86%/);
+  assert.doesNotMatch(loopRes.result.text, /\bidle\b/);
   assert.doesNotMatch(loopRes.result.text, /99%/);
   assert.equal(streamedDeltas.length, 1);
+
+  // Plan A: grouped point counts / prose numbers do NOT false-positive when telemetry matches
+  const richPointSummary = verifyNumericFacts(
+    '一号狗目前空闲，电量 86%。园区共有 14 个可用点位，其中 105 号楼共 6 个点位、106 号楼共 3 个点位、其他区域 5 个点位；支持开关窗检测的点位共 9 个，支持 2 类检测能力。',
+    [
+      { name: 'query_device_snapshot', data: { deviceName: '一号狗', state: 'idle', battery: 86, pendingCount: 0 } },
+      { name: 'list_points', data: { count: 14, regions: ['105号楼', '106号楼'], detections: [{ code: 'window' }, { code: 'leaves' }, { code: 'fire' }] } }
+    ]
+  );
+  assert.equal(richPointSummary.valid, true);
+  assert.deepEqual(richPointSummary.ungroundedNumbers, []);
+
+  // Fabricated battery when device did not report battery (null) or fabricated images/pending MUST be caught
+  const missingTelemetryCheck = verifyNumericFacts(
+    '一号狗当前电量 100%，抓拍 3 张图片，还有 2 个待执行任务。',
+    [{ name: 'query_device_snapshot', data: { deviceName: '一号狗', state: 'busy', battery: null, pendingCount: 0 } }]
+  );
+  assert.equal(missingTelemetryCheck.valid, false);
+  assert.deepEqual(missingTelemetryCheck.ungroundedNumbers, ['100', '3', '2']);
 });
 
 test('pipeline routes all free-text turns through unified loopPlanner while keeping structured actions and interpret fallback intact', async () => {
@@ -561,7 +586,7 @@ test('pipeline routes all free-text turns through unified loopPlanner while keep
           return {
             action: 'finalize',
             thought: '根据点位与检测项汇总回复。',
-            answer: '目前共 14 个点位、3 种检测项；点位级支持开关窗，全局支持落叶，火情默认全程开启。'
+            answer: '目前共 15 个点位、4 种检测项；点位级支持窗户检测、落叶检测、车位检测，火情检测默认全程开启。'
           };
         }
         return {
@@ -571,7 +596,7 @@ test('pipeline routes all free-text turns through unified loopPlanner while keep
             intent: 'create',
             mode: 'new',
             detections: ['window'],
-            route: { selectors: [{ mode: 'explicit', points: ['105号楼南侧西'] }] },
+            route: { selectors: [{ mode: 'explicit', points: ['巡检点001-窗户'] }] },
             timing: 'immediate'
           }
         };
@@ -582,7 +607,7 @@ test('pipeline routes all free-text turns through unified loopPlanner while keep
   // 1. Simple free-text order enters unified loop (1 planner call, 0 interpret calls)
   const orderReply = await runUnified({
     session: { id: 'chat-u1', deviceId: 'dog-001', draft: {}, tasks: [] },
-    text: '现在去105号楼南侧西查开关窗',
+    text: '现在去巡检点001-窗户查窗户',
     history: [],
     tools: {},
     trace: (event, detail) => traces.push({ event, detail })
@@ -591,7 +616,7 @@ test('pipeline routes all free-text turns through unified loopPlanner while keep
   assert.equal(plannerCalls.length, 1);
   assert.ok(Array.isArray(plannerCalls[0].availableTools) && plannerCalls[0].availableTools.length === 10);
   assert.equal(typeof plannerCalls[0].checkRoute, 'function');
-  assert.ok(Array.isArray(plannerCalls[0].regions) && plannerCalls[0].regions.length === 7);
+  assert.ok(Array.isArray(plannerCalls[0].regions) && plannerCalls[0].regions.length === 1);
   assert.equal(orderReply.proposal?.kind, 'submit');
   assert.equal(traces.findLast(t => t.event === 'agent_loop')?.detail.mode, 'unified');
 
@@ -604,7 +629,7 @@ test('pipeline routes all free-text turns through unified loopPlanner while keep
     trace: (event, detail) => traces.push({ event, detail })
   });
   assert.equal(infoReply.readonly, true);
-  assert.match(infoReply.text, /14 个点位.*3 种检测项/);
+  assert.match(infoReply.text, /15 个点位.*4 种检测项/);
   assert.equal(traces.findLast(t => t.event === 'agent_loop')?.detail.toolCalls, 1);
 
   // 3. Structured UI action bypasses loopPlanner completely

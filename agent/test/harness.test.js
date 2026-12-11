@@ -42,16 +42,16 @@ function setup(interpret, answer = action => action === 'device_status'
   return { api, send, calls, messages };
 }
 
-const coffee = { intent: 'create', mode: 'update', points: [{ point: '咖啡店' }], detections: ['leaves'], timing: 'immediate' };
+const leavesStop = { intent: 'create', mode: 'update', points: [{ point: '1号落叶' }], detections: ['leaves'], timing: 'immediate' };
 const confirm = (pending, choice = 'submit') => ({ action: { type: 'confirm', id: pending.id, choice, draft_id: pending.draftId ?? pending.draft_id ?? null, draft_version: pending.draftVersion ?? pending.draft_version ?? 0 } });
-const outdoorAreas = { selectors: [{ mode: 'all', filters: { area: ['篮球场', '喷泉', '东门', '北门'] } }] };
-const startCrossDevice = { intent: 'submit_task', mode: 'new', target_device: { name: '一号狗' }, route: outdoorAreas, detections: ['leaves'] };
-const newOrder = ['东门', '篮球场过道', '咖啡厅'];
+const fiveWindows = { selectors: [{ mode: 'explicit', points: ['巡检点001-窗户', '巡检点002-窗户', '巡检点003-窗户', '巡检点004-窗户', '巡检点005-窗户'] }] };
+const startCrossDevice = { intent: 'submit_task', mode: 'new', target_device: { name: '一号狗' }, route: fiveWindows, detections: ['window'] };
+const newOrder = ['巡检点004-窗户', '巡检点002-窗户', '巡检点001-窗户'];
 const moveStops = { intent: 'submit_task', mode: 'update', route_edit: [{ op: 'move', points: newOrder, where: 'front' }] };
 
 test('logged contradiction retries once and corrected edit confirms the five reordered stops', async t => {
   const oldOutput = { intent: 'submit_task', mode: 'update',
-    route: { selectors: [{ mode: 'explicit', order: 'as_given', points: newOrder }, ...outdoorAreas.selectors], exclude: newOrder } };
+    route: { selectors: [{ mode: 'explicit', order: 'as_given', points: newOrder }, ...fiveWindows.selectors], exclude: newOrder } };
   const outputs = [startCrossDevice, oldOutput, oldOutput, oldOutput, moveStops];
   const requests = [];
   t.mock.method(globalThis, 'fetch', async (_url, options) => {
@@ -60,8 +60,8 @@ test('logged contradiction retries once and corrected edit confirms the five reo
   });
   const { api, send, calls } = setup(createInterpreter(catalog, { MODEL_BASE_URL: 'https://test.invalid', MODEL_NAME: 'test-model' }));
   const chat = await api.create('dog-002');
-  const original = await send(chat, { text: '让一号狗巡检篮球场、喷泉、东门和北门全部点位查落叶' });
-  const text = '先去东门，再去篮球场过道，然后去咖啡厅，后面的路线顺序不变';
+  const original = await send(chat, { text: '让一号狗巡检巡检点001-窗户、巡检点002-窗户、巡检点003-窗户、巡检点004-窗户和巡检点005-窗户查窗户' });
+  const text = '先去巡检点004-窗户，再去巡检点002-窗户，然后去巡检点001-窗户，后面的路线顺序不变';
   const failed = await send(chat, { text });
   assert.match(failed.reply.text, /你想做什么/);
   assert.equal(requests.length, 3);
@@ -69,14 +69,14 @@ test('logged contradiction retries once and corrected edit confirms the five reo
   assert.deepEqual(failed.session.taskDraft, original.session.taskDraft);
   assert.equal(failed.session.pending.id, original.reply.card.id);
   const updated = await send(chat, { text });
-  const ids = ['4-3', '2-3', '1-3', '3-3', '5-3'];
+  const ids = ['pt-window-004', 'pt-window-002', 'pt-window-001', 'pt-window-003', 'pt-window-005'];
   assert.equal(requests.length, 5);
   assert.equal(updated.session.taskDraft.draft_id, original.session.taskDraft.draft_id);
   assert.equal(updated.session.taskDraft.version, original.session.taskDraft.version + 1);
-  assert.deepEqual(updated.session.taskDraft.slots.route.value.previous_points, ['1-3', '2-3', '3-3', '4-3', '5-3']);
+  assert.deepEqual(updated.session.taskDraft.slots.route.value.previous_points, ['pt-window-001', 'pt-window-002', 'pt-window-003', 'pt-window-004', 'pt-window-005']);
   assert.deepEqual(updated.reply.card.details.locations.map(point => point.point_id), ids);
   assert.deepEqual(updated.reply.card.details.routeDiff, {
-    beforeCount: 5, afterCount: 5, added: [], removed: [], reordered: ['东门', '篮球场过道', '咖啡厅'],
+    beforeCount: 5, afterCount: 5, added: [], removed: [], reordered: ['巡检点004-窗户', '巡检点002-窗户', '巡检点001-窗户'],
     movedToFront: true, warn: false
   });
   assert.equal(updated.reply.card.deviceId, 'dog-001');
@@ -86,20 +86,21 @@ test('logged contradiction retries once and corrected edit confirms the five reo
   const creates = calls.filter(([, action]) => action === 'create');
   assert.deepEqual(creates.map(([id]) => id), ['dog-001']);
   assert.deepEqual(creates[0][2].points.map(point => point.pointId), ids);
-  assert.deepEqual(creates[0][2].global_detections, ['leaves']);
+  assert.deepEqual(creates[0][2].points.map(point => point.detections), ids.map(() => ['window']));
+  assert.deepEqual(creates[0][2].global_detections, []);
 });
 
 test('route edit failures and no-ops preserve the confirmation, and route choices expire after an edit', async () => {
   const task = route_edit => ({ intent: 'create', mode: 'update', route_edit });
   const intents = {
     create: { ...startCrossDevice, intent: 'create' },
-    noRoute: task([{ op: 'move', points: ['东门'], where: 'front' }]),
-    keep: task([{ op: 'move', points: ['北门'], where: 'end' }]),
-    fail: task([{ op: 'move', points: ['东门'], where: 'front' }, { op: 'remove', points: ['105号楼南侧西'] }]),
-    ambiguous: task([{ op: 'move', points: ['门'], where: 'front' }]),
-    offer: task([{ op: 'move', points: ['105号楼南侧西'], where: 'front' }]),
-    duplicate: task([{ op: 'insert', points: ['东门'], where: 'end' }]),
-    replace: { intent: 'create', mode: 'update', route: { selectors: [{ mode: 'explicit', points: newOrder, order: 'as_given' }] }, detections: ['leaves'] }
+    noRoute: task([{ op: 'move', points: ['巡检点004-窗户'], where: 'front' }]),
+    keep: task([{ op: 'move', points: ['巡检点005-窗户'], where: 'end' }]),
+    fail: task([{ op: 'move', points: ['巡检点004-窗户'], where: 'front' }, { op: 'remove', points: ['巡检点006-窗户'] }]),
+    ambiguous: task([{ op: 'move', points: ['窗户'], where: 'front' }]),
+    offer: task([{ op: 'move', points: ['巡检点006-窗户'], where: 'front' }]),
+    duplicate: task([{ op: 'insert', points: ['巡检点004-窗户'], where: 'end' }]),
+    replace: { intent: 'create', mode: 'update', route: { selectors: [{ mode: 'explicit', points: newOrder, order: 'as_given' }] }, detections: ['window'] }
   };
   const { api, send, calls } = setup(async ({ text }) => ({ input: intents[text] }));
   const chat = await api.create('dog-002');
@@ -112,69 +113,73 @@ test('route edit failures and no-ops preserve the confirmation, and route choice
   assert.equal(failed.session.pending.id, original.reply.card.id);
   const ambiguous = await send(chat, { text: 'ambiguous' });
   assert.deepEqual(ambiguous.reply.routeClarification, { about: 'task', reason: 'ambiguous_ref' });
-  assert.deepEqual(ambiguous.reply.slotOptions.map(item => item.label), ['东门', '北门', '取消']);
+  assert.deepEqual(ambiguous.reply.slotOptions.map(item => item.label), ['巡检点001-窗户', '巡检点002-窗户', '巡检点003-窗户', '巡检点004-窗户', '巡检点005-窗户', '取消']);
   const offered = await send(chat, { text: 'offer' });
   const [add, cancel] = offered.reply.slotOptions;
   assert.match(offered.reply.text, /加入路线/);
   await send(chat, { action: cancel.action });
   assert.match((await send(chat, { action: add.action })).reply.text, /已过期/);
   const added = await send(chat, { action: (await send(chat, { text: 'offer' })).reply.slotOptions[0].action });
-  assert.deepEqual(added.reply.card.details.routeDiff.added, ['105号楼南侧西']);
+  assert.deepEqual(added.reply.card.details.routeDiff.added, ['巡检点006-窗户']);
   const duplicate = await send(chat, { text: 'duplicate' });
   assert.deepEqual(duplicate.reply.slotOptions.map(item => item.label), ['移到该位置', '保持不变']);
   const moved = await send(chat, { action: duplicate.reply.slotOptions[0].action });
-  assert.equal(moved.reply.card.details.locations.at(-1).name, '东门');
+  assert.equal(moved.reply.card.details.locations.at(-1).name, '巡检点004-窗户');
   const replaced = await send(chat, { text: 'replace' });
   assert.equal(replaced.reply.card.details.routeDiff.warn, true);
   assert.deepEqual([replaced.reply.card.details.routeDiff.beforeCount, replaced.reply.card.details.routeDiff.afterCount], [6, 3]);
   assert.equal(calls.some(([, action]) => action === 'create'), false);
 });
 
-test('fountain-area patrol survives read-only and rejected turns and dispatches exactly the previewed route', async () => {
-  const route = { selectors: [{ mode: 'all', filters: { area: ['喷泉'] } }] };
-  const { api, send, calls } = setup(async ({ text }) => ({ input: text === '喷泉中有哪些点位'
-    ? { intent: 'list_locations', area: '喷泉' } : text === '拒绝'
+test('area patrol survives read-only and rejected turns and dispatches exactly the previewed route', async () => {
+  const route = { selectors: [{ mode: 'all', filters: { area: ['默认区域1'] } }] };
+  const { api, send, calls } = setup(async ({ text }) => ({ input: text === '默认区域1中有哪些点位'
+    ? { intent: 'list_locations', area: '默认区域1' } : text === '拒绝'
       ? { intent: 'create', route: { selectors: [{ mode: 'all', filters: { area: ['中区'] } }] }, detections: ['leaves'] }
       : { intent: 'create', route, detections: ['leaves'], timing: 'immediate' } }));
   const chat = await api.create('dog-001');
-  const first = await send(chat, { text: '执行喷泉所有点位的落叶巡检' });
-  assert.deepEqual(first.reply.card.details.locations.map(p => p.name), ['篮球场过道', '国旗杆']);
-  for (const text of ['喷泉中有哪些点位', '拒绝']) {
+  const first = await send(chat, { text: '执行默认区域1所有点位的落叶巡检' });
+  assert.deepEqual(first.reply.card.details.locations.map(p => p.name), catalog.points.map(p => p.name));
+  assert.deepEqual(
+    first.reply.card.details.locations.filter(p => p.detections.includes('leaves')).map(p => p.point_id),
+    ['pt-leaves-001', 'pt-leaves-002']
+  );
+  for (const text of ['默认区域1中有哪些点位', '拒绝']) {
     const turn = await send(chat, { text });
     assert.deepEqual(turn.session.draft, first.session.draft);
     assert.equal(turn.session.pending.id, first.session.pending.id);
     assert.doesNotMatch(turn.reply.text, /\bp\d+\b/);
   }
-  const last = await send(chat, { text: '执行喷泉所有点位的落叶巡检' });
+  const last = await send(chat, { text: '执行默认区域1所有点位的落叶巡检' });
   assert.ok(!calls.some(([, action]) => action === 'create'));
   await send(chat, confirm(last.session.pending));
   assert.deepEqual(calls.filter(([, action]) => action === 'create').map(([, , data]) =>
-    data.points.map(p => p.pointId)), [['2-3', '3-3']]);
+    data.points.map(p => p.pointId)), [catalog.points.map(p => p.point_id)]);
 });
 
 test('location clarification pins known stops and waits for user selection', async () => {
-  const { api, send, calls } = setup(async () => ({ input: { intent: 'create', timing: 'immediate', area: '篮球场',
-    points: [{ point: '咖啡厅' }, { point: '新建大楼' }], detections: ['leaves'] } }));
+  const { api, send, calls } = setup(async () => ({ input: { intent: 'create', timing: 'immediate', area: '默认区域1',
+    points: [{ point: '巡检点001-窗户' }, { point: '新建大楼' }], detections: ['window'] } }));
   const chat = await api.create('dog-001');
-  const unresolved = await send(chat, { text: '立即巡检篮球场的咖啡厅和新建大楼查落叶' });
+  const unresolved = await send(chat, { text: '立即巡检默认区域1的巡检点001-窗户和新建大楼查窗户' });
   assert.equal(unresolved.reply.card, undefined);
   assert.equal(unresolved.session.draft.route, undefined);
   assert.equal(unresolved.session.taskDraft.slots.target_device.value.id, 'dog-001');
-  assert.equal(unresolved.session.locationChoice.candidateDraft.routeBindings['0:0'].id, '1-3');
+  assert.equal(unresolved.session.locationChoice.candidateDraft.routeBindings['0:0'].id, 'pt-window-001');
   const choice = unresolved.reply.locationChoice;
   assert.equal(choice.query, '新建大楼');
-  assert.ok(choice.candidates.some(candidate => candidate.point_id === '2-3'));
-  const selected = await send(chat, { action: { type: 'choose_location', id: choice.id, pointId: '2-3' } });
+  assert.ok(choice.candidates.some(candidate => candidate.point_id === 'pt-window-002'));
+  const selected = await send(chat, { action: { type: 'choose_location', id: choice.id, pointId: 'pt-window-002' } });
   const ready = selected.reply.card ? selected : await send(chat, { action: selected.reply.slotOptions[0].action });
-  assert.deepEqual(ready.reply.card.details.locations.map(point => point.point_id), ['1-3', '2-3']);
+  assert.deepEqual(ready.reply.card.details.locations.map(point => point.point_id), ['pt-window-001', 'pt-window-002']);
   assert.ok(!calls.some(([, action]) => action === 'create'));
 });
 
 test('fleet queries and rejected writes preserve a cross-device confirmation', async () => {
   const intents = {
-    '二号狗巡检': { ...coffee, device: { scope: 'one', device_ids: ['二号狗'] } },
+    '二号狗巡检': { ...leavesStop, device: { scope: 'one', device_ids: ['二号狗'] } },
     '现在连接的设备都有什么，当前这些设备的状态怎么样': { intent: 'device_status', device: { scope: 'all', device_ids: [] } },
-    '全部设备巡检': { ...coffee, device: { scope: 'all', device_ids: [] } },
+    '全部设备巡检': { ...leavesStop, device: { scope: 'all', device_ids: [] } },
     '三号狗状态': { intent: 'device_status', device: { scope: 'one', device_ids: ['三号狗'] } }
   };
   const { api, send, calls } = setup(async ({ text }) => ({ input: intents[text] }), (action, deviceId) => {
@@ -202,14 +207,15 @@ test('fleet queries and rejected writes preserve a cross-device confirmation', a
 
 test('natural language only prepares a draft and obsolete confirmations cannot dispatch', async () => {
   const { api, send, calls } = setup(async ({ text }) => ({ input: text === '调整优先级'
-    ? { intent: 'create', mode: 'update', priority: 'high' } : coffee }));
+    ? { intent: 'create', mode: 'update', priority: 'high' } : leavesStop }));
   const chat = await api.create('dog-001');
-  const first = await send(chat, { text: '现在去咖啡店查落叶' });
+  const first = await send(chat, { text: '现在去1号落叶查落叶' });
   assert.equal(first.session.pending.kind, 'submit');
   assert.equal(first.session.pending.state, 'proposed');
   assert.equal(first.reply.card.id, first.session.pending.id);
-  assert.deepEqual(first.reply.card.details.locations.map(p => p.name), ['咖啡厅']);
-  assert.deepEqual(first.reply.card.details.global_detections, ['leaves']);
+  assert.deepEqual(first.reply.card.details.locations.map(p => p.name), ['巡检点001-落叶']);
+  assert.deepEqual(first.reply.card.details.locations[0].detections, ['leaves']);
+  assert.deepEqual(first.reply.card.details.global_detections, []);
   const next = await send(chat, { text: '调整优先级' });
   await assert.rejects(send(chat, confirm(first.session.pending)), { status: 409 });
   assert.deepEqual(calls.map(([, action]) => action), ['device_status', 'device_status']);
@@ -222,37 +228,38 @@ test('natural language only prepares a draft and obsolete confirmations cannot d
 
 test('unknown devices and route-wide detection conflicts are rejected before confirmation', async () => {
   const { api, send, calls } = setup(async ({ text }) => ({ input: {
-    intent: 'create', mode: 'update', points: [{ point: '咖啡厅' }], timing: 'immediate', detections: ['window'],
+    intent: 'create', mode: 'update', points: [{ point: '巡检点001-落叶' }], timing: 'immediate', detections: ['window'],
     ...(text === '错设备' && { device: { scope: 'one', device_ids: ['三号狗'] } })
   } }));
   const chat = await api.create('dog-001');
   assert.match((await send(chat, { text: '错设备' })).reply.text, /一号狗.*二号狗/);
-  const result = await send(chat, { text: '去咖啡厅查开关窗' });
-  assert.match(result.reply.text, /咖啡厅.*暂不支持/);
+  const result = await send(chat, { text: '去巡检点001-落叶查窗户' });
+  assert.match(result.reply.text, /巡检点001-落叶.*暂不支持/);
   assert.ok(!result.session.pending);
   assert.deepEqual(calls, []);
 });
 
 test('old task fields survive a long exchange and earlier evidence is recalled once', async () => {
   const { api, send, calls } = setup(async ({ text, session, history, evidence }) => {
-    if (text === '东门查落叶') return { input: { intent: 'create', points: [{ point: '东门' }], detections: ['leaves'] } };
-    if (text === '还是最早提到的东门，明早八点巡两次') {
-      assert.deepEqual(session.draft.taskDetections?.global_detections, ['leaves']);
-      assert.ok(history.every(message => message.text !== '东门查落叶'));
-      if (!evidence) return { input: { intent: 'recall', query: '东门' } };
-      assert.equal(evidence[0].text, '东门查落叶');
+    if (text === '巡检点001-落叶查落叶') return { input: { intent: 'create', points: [{ point: '巡检点001-落叶' }], detections: ['leaves'] } };
+    if (text === '还是最早提到的巡检点001-落叶，明早八点巡两次') {
+      assert.deepEqual(session.draft.taskDetections?.point_detections, ['leaves']);
+      assert.ok(history.every(message => message.text !== '巡检点001-落叶查落叶'));
+      if (!evidence) return { input: { intent: 'recall', query: '巡检点001-落叶' } };
+      assert.equal(evidence[0].text, '巡检点001-落叶查落叶');
       return { input: { intent: 'create', mode: 'update', timing: 'scheduled', startAt: '2099-01-01T08:00:00+08:00', count: 2 } };
     }
     return { input: { intent: 'unknown' }, reply: '聊聊别的话。'.repeat(45) };
   });
   const chat = await api.create('dog-001');
-  await send(chat, { text: '东门查落叶' });
+  await send(chat, { text: '巡检点001-落叶查落叶' });
   for (let index = 0; index < 24; index++) await send(chat, { text: '其他问题'.repeat(130) });
-  const drafted = await send(chat, { text: '还是最早提到的东门，明早八点巡两次' });
+  const drafted = await send(chat, { text: '还是最早提到的巡检点001-落叶，明早八点巡两次' });
   await send(chat, confirm(drafted.session.pending));
   assert.deepEqual(calls.map(([, action]) => action), ['device_status', 'device_status', 'device_status', 'create']);
-  assert.equal(calls.at(-1)[2].points[0].pointId, '4-3');
-  assert.deepEqual(calls.at(-1)[2].global_detections, ['leaves']);
+  assert.equal(calls.at(-1)[2].points[0].pointId, 'pt-leaves-001');
+  assert.deepEqual(calls.at(-1)[2].points[0].detections, ['leaves']);
+  assert.deepEqual(calls.at(-1)[2].global_detections, []);
   assert.equal(calls.at(-1)[2].count, 2);
 });
 
@@ -284,23 +291,23 @@ test('an unrelated model turn does not block a device confirmation in another se
 
 test('confirmation-like free text cannot write to a device', async () => {
   const { api, send, calls } = setup(async ({ text }) => ({ input: text === '帮我马上派狗去执行'
-    ? { intent: 'create' } : coffee }));
+    ? { intent: 'create' } : leavesStop }));
   const chat = await api.create('dog-001');
-  await send(chat, { text: '现在去咖啡店查落叶' });
+  await send(chat, { text: '现在去1号落叶查落叶' });
   await send(chat, { text: '帮我马上派狗去执行' });
   assert.deepEqual(calls.map(([, action]) => action), ['device_status']);
 });
 
 test('editing and expiration close a card without writing to the device', async t => {
   t.mock.method(Date, 'now', () => 1000);
-  const { api, send, calls } = setup(async () => ({ input: coffee }));
+  const { api, send, calls } = setup(async () => ({ input: leavesStop }));
   const chat = await api.create('dog-001');
-  const first = await send(chat, { text: '现在去咖啡店查落叶' });
+  const first = await send(chat, { text: '现在去1号落叶查落叶' });
   await send(chat, confirm(first.session.pending, 'edit'));
   await assert.rejects(send(chat, confirm(first.session.pending)), { status: 409 });
   const second = await send(chat, { action: { type: 'review_draft' } });
-  assert.equal(second.reply.card.expiresAt, 61000);
-  Date.now.mock.mockImplementation(() => 61000);
+  assert.equal(second.reply.card.expiresAt, 91000);
+  Date.now.mock.mockImplementation(() => 91000);
   await assert.rejects(send(chat, confirm(second.session.pending)), { status: 409 });
   assert.deepEqual(calls.map(([, action]) => action), ['device_status', 'device_status']);
 });
@@ -321,10 +328,10 @@ test('canceling the current external task does not bind it to the chat', async (
 });
 
 test('a failed cancellation can be abandoned without sending another device command', async () => {
-  const { api, send, calls } = setup(async () => ({ input: coffee }),
+  const { api, send, calls } = setup(async () => ({ input: leavesStop }),
     action => action === 'device_status' ? { state: 'busy', taskId: 'old', priority: 'normal' } : { status: 'rejected' });
   const chat = await api.create('dog-001');
-  const preview = await send(chat, { text: '现在去咖啡店查落叶' });
+  const preview = await send(chat, { text: '现在去1号落叶查落叶' });
   const failed = await send(chat, confirm(preview.session.pending, 'interrupt'));
   const id = failed.session.operation.confirmationId;
   const abandoned = await send(chat, { action: { type: 'abandon_operation', id } });
@@ -362,7 +369,7 @@ for (const chatDevice of catalog.devices) for (const target of catalog.devices) 
 }
 
 test('slot change supersedes old card even if new route is invalid', async () => {
-  const { api, send, calls } = setup(async ({ text }) => ({ input: text === 'create' ? coffee
+  const { api, send, calls } = setup(async ({ text }) => ({ input: text === 'create' ? leavesStop
     : { intent: 'create', mode: 'update', target_device: { name: '二号狗' }, route: { selectors: [{ mode: 'explicit', points: ['不存在的地方'] }] } } }));
   const chat = await api.create('dog-001');
   const first = await send(chat, { text: 'create' });

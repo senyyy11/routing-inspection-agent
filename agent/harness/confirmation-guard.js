@@ -6,7 +6,8 @@ import { dispatchPolicy, readDeviceSnapshot } from './dispatch-policy.js';
 import { prioritySnapshot } from '../agent/inspection-skill.js';
 import { routeDifference } from '../agent/route/route-editor.js';
 
-const validity = 60_000;
+export const CONFIRMATION_TTL_MS = 90_000;
+const validity = CONFIRMATION_TTL_MS;
 const stopTimeout = 8_000;
 const stopped = new Set(['canceled', 'cancelled']);
 const waiting = new Set(['accepted', 'canceling', 'cancelling', 'pending']);

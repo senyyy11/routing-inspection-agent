@@ -1,5 +1,6 @@
 import { isTerminalTaskStatus, selectRelevantTaskMemories } from './task-memory.js';
 import { truncateUtf8 } from './summarizer.js';
+import { selectArchivedDraftsForContext } from './working-state.js';
 
 const DEFAULT_RECENT_BUDGET_BYTES = 8000;
 const DEFAULT_SUMMARY_BUDGET_BYTES = 2500;
@@ -161,12 +162,14 @@ export function createContextAssembler({
     }
 
     const l2TaskBytes = taskMemories.length > 0 ? utf8Bytes(taskMemories.map(t => t.summary || t.taskId)) : 0;
+    const archivedDrafts = selectArchivedDraftsForContext(session, { text });
 
     return {
       history,
       chatSummary,
       taskMemories,
       recalledChunks,
+      archivedDrafts,
       stats: {
         l1Messages: history.length,
         l1Bytes,
@@ -174,6 +177,7 @@ export function createContextAssembler({
         l2SummaryWatermark: chatMemory?.summarizedUpToMsgId ?? 0,
         l2SummaryVersion: chatMemory?.version ?? 0,
         l2TaskCount: taskMemories.length,
+        l2ArchivedDraftCount: archivedDrafts.length,
         l3Chunks: recalledChunks.length,
         l3Bytes,
         l3Degraded: recallDegraded,

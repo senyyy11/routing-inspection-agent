@@ -317,6 +317,42 @@ function mapVolcStatusCode(statusCode, statusMessage = '') {
   return new VoiceError('VOICE_UPSTREAM_ERROR', VOICE_ERROR_DEFAULT_MESSAGE.VOICE_UPSTREAM_ERROR, 502);
 }
 
+function mapDashScopeError(code, message = '') {
+  const codeStr = String(code ?? '').trim();
+  const msg = String(message ?? '');
+  if (/invalid.?api.?key|access.?denied|unauth|forbidden|arrearage/i.test(codeStr)
+    || /invalid.?api.?key|access.?denied|unauth|forbidden|arrearage/i.test(msg)) {
+    return new VoiceError('VOICE_UPSTREAM_AUTH', VOICE_ERROR_DEFAULT_MESSAGE.VOICE_UPSTREAM_AUTH, 502);
+  }
+  if (/throttl|rate.?limit|quota|too.?many|limit.?request/i.test(codeStr)
+    || /throttl|rate.?limit|quota|too.?many/i.test(msg)) {
+    return new VoiceError('VOICE_UPSTREAM_RATE_LIMIT', VOICE_ERROR_DEFAULT_MESSAGE.VOICE_UPSTREAM_RATE_LIMIT, 429);
+  }
+  return new VoiceError('VOICE_UPSTREAM_ERROR', VOICE_ERROR_DEFAULT_MESSAGE.VOICE_UPSTREAM_ERROR, 502);
+}
+
+function extractDashScopeAsrText(payload) {
+  const content = payload?.choices?.[0]?.message?.content;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    const parts = content
+      .map(item => (typeof item === 'string' ? item : (typeof item?.text === 'string' ? item.text : '')))
+      .filter(Boolean);
+    if (parts.length > 0) return parts.join('');
+  }
+  return undefined;
+}
+
+function checkDashScopePayloadError(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  if (payload.error && typeof payload.error === 'object') {
+    throw mapDashScopeError(payload.error.code ?? payload.error.type, payload.error.message ?? '');
+  }
+  if (typeof payload.code === 'string' && payload.code.trim()) {
+    throw mapDashScopeError(payload.code, payload.message ?? '');
+  }
+}
+
 function cleanMimeType(mimeType) {
   return String(mimeType ?? 'audio/wav').split(';')[0].trim().toLowerCase();
 }
@@ -499,6 +535,73 @@ export function createVoiceClient(voiceConfig = {}, { fetch: fetchImpl = globalT
         return { text: payload.text.trim(), latencyMs, provider, model };
       }
 
+      if (provider === 'dashscope') {
+        if (!model) {
+          throw new VoiceError('VOICE_INVALID_INPUT', '未配置语音识别模型（VOICE_ASR_MODEL）。', 400);
+        }
+        const url = joinUrl(asrCfg.baseUrl || 'https://dashscope.aliyuncs.com', asrCfg.path || '/compatible-mode/v1/chat/completions');
+        const headers = {
+          'Content-Type': 'application/json',
+          ...(asrCfg.apiKey ? { Authorization: `Bearer ${asrCfg.apiKey}` } : {})
+        };
+        const messages = [];
+        if (trimmedHotword) {
+          messages.push({ role: 'system', content: [{ type: 'text', text: trimmedHotword }] });
+        }
+        messages.push({
+          role: 'user',
+          content: [
+            {
+              type: 'input_audio',
+              input_audio: {
+                data: `data:${cleanMime};base64,${buf.toString('base64')}`
+              }
+            }
+          ]
+        });
+        const body = {
+          model,
+          stream: false,
+          messages,
+          asr_options: {
+            language: 'zh',
+            enable_itn: true
+          }
+        };
+
+        const response = await doFetch(url, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+          redirect: 'error',
+          signal
+        });
+
+        if (response.status >= 300 && response.status < 400) {
+          cancelResponseBody(response);
+          throw mapHttpStatusToVoiceError(response.status);
+        }
+        if (!response.ok) {
+          cancelResponseBody(response);
+          throw mapHttpStatusToVoiceError(response.status);
+        }
+
+        const payload = await parseResponseJson(response);
+        if (!payload || typeof payload !== 'object') {
+          throw new VoiceError('VOICE_UPSTREAM_ERROR', '语音识别返回格式无效。', 502);
+        }
+        checkDashScopePayloadError(payload);
+
+        const text = extractDashScopeAsrText(payload);
+        if (typeof text !== 'string') {
+          throw new VoiceError('VOICE_UPSTREAM_ERROR', '语音识别返回格式无效。', 502);
+        }
+
+        const latencyMs = Date.now() - started;
+        metrics?.recordVoiceAsr({ latencyMs, ok: true, provider });
+        return { text: text.trim(), latencyMs, provider, model };
+      }
+
       if (provider === 'volcengine') {
         const requestId = randomUUID();
         const url = joinUrl(asrCfg.baseUrl, asrCfg.path || '/api/v3/auc/bigmodel/recognize/flash');
@@ -587,17 +690,21 @@ export function createVoiceClient(voiceConfig = {}, { fetch: fetchImpl = globalT
       throw new VoiceError('VOICE_INVALID_INPUT', `播报文本超过最大长度限制（${ttsCfg.maxChars} 字符）。`, 400);
     }
 
-    const targetFormat = format || ttsCfg.format || 'mp3';
+    const provider = ttsCfg.provider || 'volcengine';
+    const targetFormat = format || ttsCfg.format || (provider === 'dashscope' ? 'wav' : 'mp3');
     if (targetFormat !== 'mp3' && targetFormat !== 'wav') {
       throw new VoiceError('VOICE_INVALID_INPUT', '不支持的音频输出格式。', 400);
+    }
+    if (provider === 'dashscope' && targetFormat !== 'wav') {
+      throw new VoiceError('VOICE_INVALID_INPUT', '阿里云百炼语音合成仅支持 wav 格式。', 400);
     }
     if (externalSignal?.aborted) {
       throw externalSignal.reason ?? new DOMException('Aborted', 'AbortError');
     }
 
     const targetVoice = voice || ttsCfg.voice || '';
+    const ttsSpeed = Number.isFinite(ttsCfg.speed) && ttsCfg.speed >= 0.5 && ttsCfg.speed <= 2 ? ttsCfg.speed : 1;
     const started = Date.now();
-    const provider = ttsCfg.provider || 'volcengine';
     const model = ttsCfg.model || '';
     const { signal, timeoutSignal } = composeSignal(externalSignal, ttsCfg.timeoutMs ?? 15000);
 
@@ -606,7 +713,7 @@ export function createVoiceClient(voiceConfig = {}, { fetch: fetchImpl = globalT
         const audioBuffer = createMockWavBuffer();
         const latencyMs = Date.now() - started;
         metrics?.recordVoiceTts({ latencyMs, ok: true, provider, chars: normalizedText.length });
-        return { audioBuffer, contentType: 'audio/wav', latencyMs, provider, model: model || 'mock-tts' };
+        return { audioBuffer, contentType: 'audio/wav', latencyMs, provider, model: model || 'mock-tts', playbackRate: ttsSpeed };
       }
 
       if (provider === 'openai-compat') {
@@ -619,7 +726,8 @@ export function createVoiceClient(voiceConfig = {}, { fetch: fetchImpl = globalT
           ...(model ? { model } : {}),
           input: normalizedText,
           voice: targetVoice || 'alloy',
-          response_format: targetFormat
+          response_format: targetFormat,
+          ...(ttsSpeed !== 1 ? { speed: ttsSpeed } : {})
         };
 
         const response = await doFetch(url, {
@@ -661,6 +769,107 @@ export function createVoiceClient(voiceConfig = {}, { fetch: fetchImpl = globalT
         };
       }
 
+      if (provider === 'dashscope') {
+        if (!model) {
+          throw new VoiceError('VOICE_INVALID_INPUT', '未配置语音合成模型（VOICE_TTS_MODEL）。', 400);
+        }
+        if (!targetVoice) {
+          throw new VoiceError('VOICE_INVALID_INPUT', '未配置语音合成音色（VOICE_TTS_VOICE）。', 400);
+        }
+        const url = joinUrl(
+          ttsCfg.baseUrl || 'https://dashscope.aliyuncs.com',
+          ttsCfg.path || '/api/v1/services/aigc/multimodal-generation/generation'
+        );
+        const headers = {
+          'Content-Type': 'application/json',
+          ...(ttsCfg.apiKey ? { Authorization: `Bearer ${ttsCfg.apiKey}` } : {})
+        };
+        const body = {
+          model,
+          input: {
+            text: normalizedText,
+            voice: targetVoice,
+            language_type: 'Chinese'
+          }
+        };
+
+        const response = await doFetch(url, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+          redirect: 'error',
+          signal
+        });
+
+        if (response.status >= 300 && response.status < 400) {
+          cancelResponseBody(response);
+          throw mapHttpStatusToVoiceError(response.status);
+        }
+        if (!response.ok) {
+          cancelResponseBody(response);
+          throw mapHttpStatusToVoiceError(response.status);
+        }
+
+        const payload = await parseResponseJson(response);
+        if (!payload || typeof payload !== 'object') {
+          throw new VoiceError('VOICE_UPSTREAM_ERROR', '语音合成返回格式无效。', 502);
+        }
+        checkDashScopePayloadError(payload);
+
+        const audioObj = payload.output?.audio;
+        let audioBuffer;
+        let resolvedContentType = 'audio/wav';
+
+        if (typeof audioObj?.data === 'string' && audioObj.data.trim()) {
+          audioBuffer = Buffer.from(audioObj.data.trim(), 'base64');
+        } else if (typeof audioObj?.url === 'string' && audioObj.url.trim()) {
+          const downloadUrl = audioObj.url.trim();
+          const allowlist = [ttsCfg.baseUrl || 'https://dashscope.aliyuncs.com', '*.aliyuncs.com'];
+          if (!isAllowedAudioDownloadUrl(downloadUrl, allowlist)) {
+            throw new VoiceError('VOICE_UPSTREAM_ERROR', '语音服务返回的音频地址未通过安全校验。', 502);
+          }
+          const dlRes = await doFetch(downloadUrl, {
+            method: 'GET',
+            redirect: 'error',
+            signal
+          });
+          if (dlRes.status >= 300 && dlRes.status < 400) {
+            cancelResponseBody(dlRes);
+            throw mapHttpStatusToVoiceError(dlRes.status);
+          }
+          if (!dlRes.ok) {
+            cancelResponseBody(dlRes);
+            throw mapHttpStatusToVoiceError(dlRes.status);
+          }
+          const dlType = readOptionalContentType(dlRes);
+          if (!isAllowedAudioContentType(dlType)) {
+            cancelResponseBody(dlRes);
+            throw new VoiceError('VOICE_UPSTREAM_ERROR', '语音合成下载返回了非音频内容。', 502);
+          }
+          audioBuffer = Buffer.from(await dlRes.arrayBuffer());
+          if (dlType === 'audio/mpeg' || dlType === 'audio/mp3') {
+            resolvedContentType = 'audio/mpeg';
+          }
+        } else {
+          throw new VoiceError('VOICE_UPSTREAM_ERROR', '语音合成返回音频为空。', 502);
+        }
+
+        if (!audioBuffer || !audioBuffer.length) {
+          throw new VoiceError('VOICE_UPSTREAM_ERROR', '语音合成返回音频为空。', 502);
+        }
+
+        const latencyMs = Date.now() - started;
+        metrics?.recordVoiceTts({ latencyMs, ok: true, provider, chars: normalizedText.length });
+        return {
+          audioBuffer,
+          contentType: resolvedContentType,
+          latencyMs,
+          provider,
+          model,
+          playbackRate: ttsSpeed
+        };
+      }
+
       if (provider === 'volcengine') {
         const requestId = randomUUID();
         const url = joinUrl(ttsCfg.baseUrl, ttsCfg.path || '/api/v1/tts');
@@ -675,7 +884,8 @@ export function createVoiceClient(voiceConfig = {}, { fetch: fetchImpl = globalT
           audio: {
             voice_type: targetVoice,
             encoding: targetFormat,
-            rate: 16000
+            rate: 16000,
+            ...(ttsSpeed !== 1 ? { speed_ratio: ttsSpeed } : {})
           },
           request: {
             reqid: requestId,

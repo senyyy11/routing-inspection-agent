@@ -2,14 +2,14 @@
   {
     "id": "SEM-01",
     "category": "point_paraphrase",
-    "text": "去喝咖啡那块看看地上落叶多不多",
+    "text": "去1号枯叶看看地上落叶多不多",
     "expectedIntent": "create",
-    "expectedPointIds": ["1-3"],
+    "expectedPointIds": ["pt-leaves-001"],
     "expectedDetection": "leaves",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "points": ["喝咖啡那块"] }] },
+      "route": { "selectors": [{ "mode": "explicit", "points": ["1号枯叶"] }] },
       "detections": ["leaves"],
       "execute_at": "immediate"
     }
@@ -17,15 +17,15 @@
   {
     "id": "SEM-02",
     "category": "point_paraphrase",
-    "text": "派一号狗去105号楼西南角查开关窗",
+    "text": "派一号狗去1号窗户查窗户",
     "expectedIntent": "create",
-    "expectedPointIds": ["1-1"],
+    "expectedPointIds": ["pt-window-001"],
     "expectedDetection": "window",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
       "target_device": { "name": "一号狗" },
-      "route": { "selectors": [{ "mode": "explicit", "points": ["105号楼南侧西"] }] },
+      "route": { "selectors": [{ "mode": "explicit", "points": ["巡检点001-窗户"] }] },
       "detections": ["window"],
       "execute_at": "immediate"
     }
@@ -33,14 +33,14 @@
   {
     "id": "SEM-03",
     "category": "point_paraphrase",
-    "text": "帮我去105号楼正南面转一圈查窗户",
+    "text": "帮我去二号窗户转一圈查窗户",
     "expectedIntent": "create",
-    "expectedPointIds": ["2-1"],
+    "expectedPointIds": ["pt-window-002"],
     "expectedDetection": "window",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "points": ["105号楼正南面"] }] },
+      "route": { "selectors": [{ "mode": "explicit", "points": ["二号窗户"] }] },
       "detections": ["window"],
       "execute_at": "immediate"
     }
@@ -48,14 +48,14 @@
   {
     "id": "SEM-04",
     "category": "point_paraphrase",
-    "text": "去105号楼东南面看下窗户关没关",
+    "text": "去3号窗户看下窗户关没关",
     "expectedIntent": "create",
-    "expectedPointIds": ["3-1"],
+    "expectedPointIds": ["pt-window-003"],
     "expectedDetection": "window",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "points": ["105号楼东南面"] }] },
+      "route": { "selectors": [{ "mode": "explicit", "points": ["3号窗户"] }] },
       "detections": ["window"],
       "execute_at": "immediate"
     }
@@ -63,27 +63,27 @@
   {
     "id": "SEM-05",
     "category": "point_paraphrase",
-    "text": "去106号楼东北面巡检一次",
+    "text": "去巡检点006-窗户巡检一次",
     "expectedIntent": "create",
-    "expectedPointIds": ["3-2"],
+    "expectedPointIds": ["pt-window-006"],
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "points": ["106号楼东北面"] }] },
+      "route": { "selectors": [{ "mode": "explicit", "points": ["巡检点006-窗户"] }] },
       "execute_at": "immediate"
     }
   },
   {
     "id": "SEM-06",
     "category": "point_paraphrase",
-    "text": "去咖啡馆那边检查一下明火",
+    "text": "去001起点那边检查一下明火",
     "expectedIntent": "create",
-    "expectedPointIds": ["1-3"],
+    "expectedPointIds": ["wp-001"],
     "expectedDetection": "fire",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "points": ["咖啡馆"] }] },
+      "route": { "selectors": [{ "mode": "explicit", "points": ["001起点"] }] },
       "detections": ["fire"],
       "execute_at": "immediate"
     }
@@ -91,14 +91,14 @@
   {
     "id": "SEM-07",
     "category": "point_paraphrase",
-    "text": "东门出入口看看树叶多不多",
+    "text": "001落叶看看树叶多不多",
     "expectedIntent": "create",
-    "expectedPointIds": ["4-3"],
+    "expectedPointIds": ["pt-leaves-001"],
     "expectedDetection": "leaves",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "points": ["东门"] }] },
+      "route": { "selectors": [{ "mode": "explicit", "points": ["001落叶"] }] },
       "detections": ["leaves"],
       "execute_at": "immediate"
     }
@@ -106,14 +106,14 @@
   {
     "id": "SEM-08",
     "category": "point_paraphrase",
-    "text": "去喷泉过道那边看看落叶",
+    "text": "去二号落叶那边看看落叶",
     "expectedIntent": "create",
-    "expectedPointIds": ["2-3"],
+    "expectedPointIds": ["pt-leaves-002"],
     "expectedDetection": "leaves",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "points": ["喷泉过道"] }] },
+      "route": { "selectors": [{ "mode": "explicit", "points": ["二号落叶"] }] },
       "detections": ["leaves"],
       "execute_at": "immediate"
     }
@@ -121,14 +121,14 @@
   {
     "id": "SEM-09",
     "category": "point_paraphrase",
-    "text": "去旗杆那块查火情",
+    "text": "去002途径点那块查火情",
     "expectedIntent": "create",
-    "expectedPointIds": ["3-3"],
+    "expectedPointIds": ["wp-002"],
     "expectedDetection": "fire",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "points": ["旗杆"] }] },
+      "route": { "selectors": [{ "mode": "explicit", "points": ["002途径点"] }] },
       "detections": ["fire"],
       "execute_at": "immediate"
     }
@@ -136,14 +136,14 @@
   {
     "id": "SEM-10",
     "category": "point_paraphrase",
-    "text": "去篮球场喷泉过道看下有没有明火",
+    "text": "去003途径点看下有没有明火",
     "expectedIntent": "create",
-    "expectedPointIds": ["2-3"],
+    "expectedPointIds": ["wp-003"],
     "expectedDetection": "fire",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "points": ["篮球场喷泉过道"] }] },
+      "route": { "selectors": [{ "mode": "explicit", "points": ["003途径点"] }] },
       "detections": ["fire"],
       "execute_at": "immediate"
     }
@@ -151,29 +151,29 @@
   {
     "id": "SEM-11",
     "category": "point_paraphrase",
-    "text": "去北门出入口查地上落叶",
+    "text": "去1号车位查一下车位占用",
     "expectedIntent": "create",
-    "expectedPointIds": ["5-3"],
-    "expectedDetection": "leaves",
+    "expectedPointIds": ["pt-parking-001"],
+    "expectedDetection": "parking",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "points": ["北门"] }] },
-      "detections": ["leaves"],
+      "route": { "selectors": [{ "mode": "explicit", "points": ["1号车位"] }] },
+      "detections": ["parking"],
       "execute_at": "immediate"
     }
   },
   {
     "id": "SEM-12",
     "category": "point_paraphrase",
-    "text": "去106号楼西北面那边看看窗子",
+    "text": "去4号窗户那边看看窗子",
     "expectedIntent": "create",
-    "expectedPointIds": ["1-2"],
+    "expectedPointIds": ["pt-window-004"],
     "expectedDetection": "window",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "points": ["106号楼西北面"] }] },
+      "route": { "selectors": [{ "mode": "explicit", "points": ["4号窗户"] }] },
       "detections": ["window"],
       "execute_at": "immediate"
     }
@@ -181,14 +181,14 @@
   {
     "id": "SEM-13",
     "category": "point_paraphrase",
-    "text": "先去咖啡店再去国旗杆查落叶",
+    "text": "先去1号落叶再去2号落叶查落叶",
     "expectedIntent": "create",
-    "expectedPointIds": ["1-3", "3-3"],
+    "expectedPointIds": ["pt-leaves-001", "pt-leaves-002"],
     "expectedDetection": "leaves",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "order": "as_given", "points": ["咖啡店", "国旗杆"] }] },
+      "route": { "selectors": [{ "mode": "explicit", "order": "as_given", "points": ["1号落叶", "2号落叶"] }] },
       "detections": ["leaves"],
       "execute_at": "immediate"
     }
@@ -196,29 +196,29 @@
   {
     "id": "SEM-14",
     "category": "point_paraphrase",
-    "text": "把4-3号点那边叶子检查一下",
+    "text": "把002-车位那边车位检查一下",
     "expectedIntent": "create",
-    "expectedPointIds": ["4-3"],
-    "expectedDetection": "leaves",
+    "expectedPointIds": ["pt-parking-002"],
+    "expectedDetection": "parking",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "points": ["4-3号点"] }] },
-      "detections": ["leaves"],
+      "route": { "selectors": [{ "mode": "explicit", "points": ["002-车位"] }] },
+      "detections": ["parking"],
       "execute_at": "immediate"
     }
   },
   {
     "id": "SEM-15",
     "category": "point_paraphrase",
-    "text": "让狗去1-1号点查窗户",
+    "text": "让狗去窗户005查窗户",
     "expectedIntent": "create",
-    "expectedPointIds": ["1-1"],
+    "expectedPointIds": ["pt-window-005"],
     "expectedDetection": "window",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "points": ["1-1号点"] }] },
+      "route": { "selectors": [{ "mode": "explicit", "points": ["窗户005"] }] },
       "detections": ["window"],
       "execute_at": "immediate"
     }
@@ -226,14 +226,14 @@
   {
     "id": "SEM-16",
     "category": "point_paraphrase",
-    "text": "去105号楼北侧东看看有没有火苗",
+    "text": "去004途径点看看有没有火苗",
     "expectedIntent": "create",
-    "expectedPointIds": ["4-1"],
+    "expectedPointIds": ["wp-004"],
     "expectedDetection": "fire",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "points": ["105号楼北侧东"] }] },
+      "route": { "selectors": [{ "mode": "explicit", "points": ["004途径点"] }] },
       "detections": ["fire"],
       "execute_at": "immediate"
     }
@@ -241,14 +241,14 @@
   {
     "id": "SEM-17",
     "category": "detection_paraphrase",
-    "text": "篮球场过道好像起火了，赶紧派狗过去看看",
+    "text": "001起点好像起火了，赶紧派狗过去看看",
     "expectedIntent": "create",
-    "expectedPointIds": ["2-3"],
+    "expectedPointIds": ["wp-001"],
     "expectedDetection": "fire",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "points": ["篮球场过道"] }] },
+      "route": { "selectors": [{ "mode": "explicit", "points": ["001起点"] }] },
       "detections": ["fire"],
       "priority": "high",
       "execute_at": "immediate"
@@ -257,29 +257,29 @@
   {
     "id": "SEM-18",
     "category": "detection_paraphrase",
-    "text": "东门现在有没有车辆违停乱停车",
+    "text": "巡检点001-车位现在有没有空车位和停车位",
     "expectedIntent": "create",
-    "expectedPointIds": ["4-3"],
-    "expectedDetection": "illegal_parking",
+    "expectedPointIds": ["pt-parking-001"],
+    "expectedDetection": "parking",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "points": ["东门"] }] },
-      "detections": ["illegal_parking"],
+      "route": { "selectors": [{ "mode": "explicit", "points": ["巡检点001-车位"] }] },
+      "detections": ["parking"],
       "execute_at": "immediate"
     }
   },
   {
     "id": "SEM-19",
     "category": "detection_paraphrase",
-    "text": "帮我看看东门地上树叶多不多",
+    "text": "帮我看看巡检点001-落叶地上树叶多不多",
     "expectedIntent": "create",
-    "expectedPointIds": ["4-3"],
+    "expectedPointIds": ["pt-leaves-001"],
     "expectedDetection": "leaves",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "points": ["东门"] }] },
+      "route": { "selectors": [{ "mode": "explicit", "points": ["巡检点001-落叶"] }] },
       "detections": ["leaves"],
       "execute_at": "immediate"
     }
@@ -287,14 +287,14 @@
   {
     "id": "SEM-20",
     "category": "detection_paraphrase",
-    "text": "105号楼南侧西窗户关没关好，派狗看一眼",
+    "text": "巡检点001-窗户的窗户关没关好，派狗看一眼",
     "expectedIntent": "create",
-    "expectedPointIds": ["1-1"],
+    "expectedPointIds": ["pt-window-001"],
     "expectedDetection": "window",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "points": ["105号楼南侧西"] }] },
+      "route": { "selectors": [{ "mode": "explicit", "points": ["巡检点001-窗户"] }] },
       "detections": ["window"],
       "execute_at": "immediate"
     }
@@ -302,14 +302,14 @@
   {
     "id": "SEM-21",
     "category": "detection_paraphrase",
-    "text": "国旗杆有没有明火，马上去巡查",
+    "text": "巡检点003-车位有没有明火，马上去巡查",
     "expectedIntent": "create",
-    "expectedPointIds": ["3-3"],
+    "expectedPointIds": ["pt-parking-003"],
     "expectedDetection": "fire",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "points": ["国旗杆"] }] },
+      "route": { "selectors": [{ "mode": "explicit", "points": ["巡检点003-车位"] }] },
       "detections": ["fire"],
       "execute_at": "immediate"
     }
@@ -317,29 +317,29 @@
   {
     "id": "SEM-22",
     "category": "detection_paraphrase",
-    "text": "北门那边有没有违规停车，去查一下车辆违停",
+    "text": "巡检点003-车位那边车位停满没，去查一下车位",
     "expectedIntent": "create",
-    "expectedPointIds": ["5-3"],
-    "expectedDetection": "illegal_parking",
+    "expectedPointIds": ["pt-parking-003"],
+    "expectedDetection": "parking",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "points": ["北门"] }] },
-      "detections": ["illegal_parking"],
+      "route": { "selectors": [{ "mode": "explicit", "points": ["巡检点003-车位"] }] },
+      "detections": ["parking"],
       "execute_at": "immediate"
     }
   },
   {
     "id": "SEM-23",
     "category": "detection_paraphrase",
-    "text": "去106号楼北侧中确认下窗户有没有敞着",
+    "text": "去巡检点004-窗户确认下窗户有没有敞着",
     "expectedIntent": "create",
-    "expectedPointIds": ["2-2"],
+    "expectedPointIds": ["pt-window-004"],
     "expectedDetection": "window",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "points": ["106号楼北侧中"] }] },
+      "route": { "selectors": [{ "mode": "explicit", "points": ["巡检点004-窗户"] }] },
       "detections": ["window"],
       "execute_at": "immediate"
     }
@@ -347,14 +347,14 @@
   {
     "id": "SEM-24",
     "category": "detection_paraphrase",
-    "text": "北门叶子落了一地，去巡一下",
+    "text": "巡检点002-落叶叶子落了一地，去巡一下",
     "expectedIntent": "create",
-    "expectedPointIds": ["5-3"],
+    "expectedPointIds": ["pt-leaves-002"],
     "expectedDetection": "leaves",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "points": ["北门"] }] },
+      "route": { "selectors": [{ "mode": "explicit", "points": ["巡检点002-落叶"] }] },
       "detections": ["leaves"],
       "execute_at": "immediate"
     }
@@ -362,14 +362,14 @@
   {
     "id": "SEM-25",
     "category": "detection_paraphrase",
-    "text": "105号楼北侧西窗子关严实了吗，去看看",
+    "text": "巡检点006-窗户窗子关严实了吗，去看看",
     "expectedIntent": "create",
-    "expectedPointIds": ["6-1"],
+    "expectedPointIds": ["pt-window-006"],
     "expectedDetection": "window",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "points": ["105号楼北侧西"] }] },
+      "route": { "selectors": [{ "mode": "explicit", "points": ["巡检点006-窗户"] }] },
       "detections": ["window"],
       "execute_at": "immediate"
     }
@@ -377,14 +377,14 @@
   {
     "id": "SEM-26",
     "category": "detection_paraphrase",
-    "text": "咖啡厅起火了没，高优先级马上查",
+    "text": "002途径点起火了没，高优先级马上查",
     "expectedIntent": "create",
-    "expectedPointIds": ["1-3"],
+    "expectedPointIds": ["wp-002"],
     "expectedDetection": "fire",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "points": ["咖啡厅"] }] },
+      "route": { "selectors": [{ "mode": "explicit", "points": ["002途径点"] }] },
       "detections": ["fire"],
       "priority": "high",
       "execute_at": "immediate"
@@ -433,7 +433,7 @@
   {
     "id": "SEM-31",
     "category": "intent_paraphrase",
-    "text": "园区里都有哪些可以巡检的地方",
+    "text": "默认区域1里都有哪些可以巡检的点位",
     "expectedIntent": "query",
     "mockModelOutput": {
       "intent": "query",
@@ -463,25 +463,24 @@
   {
     "id": "SEM-34",
     "category": "intent_paraphrase",
-    "text": "每天早上八点固定去105号楼查开关窗",
+    "text": "每天早上八点固定去默认区域1查窗户",
     "expectedIntent": "create_schedule",
     "mockModelOutput": {
       "intent": "create_schedule",
       "mode": "new",
       "detections": ["window"],
-      "route": { "selectors": [{ "mode": "all", "filters": { "area": ["105号楼"] } }] },
+      "route": { "selectors": [{ "mode": "all", "filters": { "area": ["默认区域1"] } }] },
       "recurrence": { "cron": "0 8 * * *", "timeZone": "Asia/Shanghai" }
     }
   },
   {
     "id": "SEM-35",
     "category": "intent_paraphrase",
-    "text": "周一到周五下午三点按默认路线1自动巡检",
+    "text": "周一到周五下午三点按默认路线自动巡检",
     "expectedIntent": "create_schedule",
     "mockModelOutput": {
       "intent": "create_schedule",
       "mode": "new",
-      "detections": ["window"],
       "route": { "selectors": [{ "mode": "default_route", "route_id": "default_1" }] },
       "recurrence": { "cron": "0 15 * * 1-5", "timeZone": "Asia/Shanghai" }
     }
@@ -576,15 +575,15 @@
   {
     "id": "SEM-44",
     "category": "negation_compound",
-    "text": "不要用默认路线，只去105号楼南侧西查窗户",
+    "text": "不要用默认路线，只去巡检点001-窗户查窗户",
     "expectedIntent": "create",
     "forbiddenIntents": ["cancel", "query"],
-    "expectedPointIds": ["1-1"],
+    "expectedPointIds": ["pt-window-001"],
     "expectedDetection": "window",
     "mockModelOutput": {
       "intent": "submit_task",
       "mode": "new",
-      "route": { "selectors": [{ "mode": "explicit", "points": ["105号楼南侧西"] }] },
+      "route": { "selectors": [{ "mode": "explicit", "points": ["巡检点001-窗户"] }] },
       "detections": ["window"],
       "execute_at": "immediate"
     }

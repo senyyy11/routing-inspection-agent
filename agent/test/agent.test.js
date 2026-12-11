@@ -14,7 +14,7 @@ const checkpoints = {
 
 const draft = {
   intent: 'create',
-  route: { selectors: [{ mode: 'default_route', route_id: 'default_1', route_name: '默认路线1' }] },
+  route: { selectors: [{ mode: 'default_route', route_id: 'default_1', route_name: '默认路线' }] },
   detections: ['window'],
   timing: 'immediate'
 };
@@ -122,7 +122,7 @@ test('a hold preserves a pending submission without device interaction', async (
 
 test('unsupported point action is rejected before device interaction', async () => {
   const { run, calls } = setup();
-  const reply = await run({ intent: 'create', timing: 'immediate', points: [{ point: '咖啡厅', detection: 'window' }] });
+  const reply = await run({ intent: 'create', timing: 'immediate', points: [{ point: '巡检点001-落叶', detection: 'window' }] });
   assert.match(reply.text, /暂不支持/);
   assert.equal(calls.length, 0);
 });
@@ -131,7 +131,7 @@ test('changing point configuration invalidates the prepared command', async () =
   const configuration = structuredClone(catalog);
   const { run, choose, calls } = setup(undefined, configuration);
   await run(draft);
-  configuration.points[0].name = '105号楼南侧西（已更新）';
+  configuration.points.find(p => p.id === 'pt-window-001').name = '巡检点001-窗户（已更新）';
   assert.match((await choose('submit')).text, /点位发生变化/);
   assert.deepEqual(calls.map(([action]) => action), ['device_status', 'device_status']);
 });

@@ -28,104 +28,116 @@ export function shouldUseSlowPath({ input, forcePath, config } = {}) {
   return { slow: true, reasons: ['unified_agent_loop'] };
 }
 
-function collectObservedNumbers(value, out) {
-  if (value === null || value === undefined) return;
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    out.add(String(value));
-    out.add(String(Math.round(value)));
-    return;
-  }
-  if (typeof value === 'string') {
-    for (const match of value.matchAll(/\d+(?:\.\d+)?/g)) {
-      out.add(match[0]);
-      const num = Number(match[0]);
-      if (Number.isFinite(num)) out.add(String(num));
-    }
-    return;
-  }
-  if (Array.isArray(value)) {
-    out.add(String(value.length));
-    for (const item of value) collectObservedNumbers(item, out);
-    return;
-  }
-  if (typeof value === 'object') {
-    for (const val of Object.values(value)) {
-      collectObservedNumbers(val, out);
-    }
+function addMetricNumber(set, value) {
+  if (value === null || value === undefined || value === '') return;
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return;
+  set.add(String(num));
+  set.add(String(Math.round(num)));
+  if (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value.trim())) {
+    set.add(value.trim());
   }
 }
 
-function collectDerivedCounts(value, out) {
+function collectMetricNumbersFromObject(value, metrics, contextHint = '') {
   if (!value || typeof value !== 'object') return;
   if (Array.isArray(value)) {
-    out.add(String(value.length));
-    if (value.length === 0) return;
-    const primitiveSet = new Set();
-    const fieldSets = new Map();
-    for (const item of value) {
-      if (typeof item === 'string' && item.trim()) {
-        primitiveSet.add(item.trim());
-      } else if (typeof item === 'number' && Number.isFinite(item)) {
-        primitiveSet.add(String(item));
-      } else if (item && typeof item === 'object' && !Array.isArray(item)) {
-        for (const [key, val] of Object.entries(item)) {
-          if (typeof val === 'string' && val.trim()) {
-            let set = fieldSets.get(key);
-            if (!set) {
-              set = new Set();
-              fieldSets.set(key, set);
-            }
-            set.add(val.trim());
-          }
-        }
-        collectDerivedCounts(item, out);
-      } else if (Array.isArray(item)) {
-        collectDerivedCounts(item, out);
-      }
-    }
-    if (primitiveSet.size > 0) out.add(String(primitiveSet.size));
-    for (const set of fieldSets.values()) {
-      if (set.size > 0) out.add(String(set.size));
-    }
+    for (const item of value) collectMetricNumbersFromObject(item, metrics, contextHint);
     return;
   }
-  for (const val of Object.values(value)) {
-    collectDerivedCounts(val, out);
+  for (const [key, val] of Object.entries(value)) {
+    if (key === 'battery' || key === 'batteryPercent' || key === 'battery_percent') {
+      addMetricNumber(metrics.battery, val);
+    } else if (key === 'progress') {
+      addMetricNumber(metrics.progress, val);
+    } else if (key === 'alarms' && Array.isArray(val)) {
+      addMetricNumber(metrics.alarms, val.length);
+    } else if (key === 'alarmCount' || key === 'alarm_count') {
+      addMetricNumber(metrics.alarms, val);
+    } else if (key === 'images' && Array.isArray(val)) {
+      addMetricNumber(metrics.images, val.length);
+    } else if (key === 'imageCount' || key === 'image_count') {
+      addMetricNumber(metrics.images, val);
+    } else if (key === 'pendingCount' || key === 'pending_count') {
+      addMetricNumber(metrics.pending, val);
+    } else if ((key === 'pendingTasks' || key === 'pending_tasks') && Array.isArray(val)) {
+      addMetricNumber(metrics.pending, val.length);
+    } else if (key === 'total') {
+      if (Array.isArray(value.images) || contextHint === 'images') addMetricNumber(metrics.images, val);
+      if (Array.isArray(value.alarms) || contextHint === 'alarms') addMetricNumber(metrics.alarms, val);
+    }
+    if (val && typeof val === 'object') {
+      collectMetricNumbersFromObject(val, metrics, contextHint);
+    }
   }
 }
 
-export function verifyNumericFacts(text, observations = [], { userText = '' } = {}) {
+function collectMetricNumbersFromSummary(summary, metrics) {
+  if (typeof summary !== 'string' || !summary) return;
+  for (const m of summary.matchAll(/电量[^\d]{0,6}(\d+(?:\.\d+)?)/g)) addMetricNumber(metrics.battery, m[1]);
+  for (const m of summary.matchAll(/进度[^\d]{0,6}(\d+(?:\.\d+)?)/g)) addMetricNumber(metrics.progress, m[1]);
+  for (const m of summary.matchAll(/告警[^\d]{0,6}(\d+)/g)) addMetricNumber(metrics.alarms, m[1]);
+  for (const m of summary.matchAll(/(\d+)\s*条告警/g)) addMetricNumber(metrics.alarms, m[1]);
+  for (const m of summary.matchAll(/(?:抓拍|图片)[^\d]{0,6}(\d+)\s*张/g)) addMetricNumber(metrics.images, m[1]);
+  for (const m of summary.matchAll(/(\d+)\s*张(?:抓拍|图片)/g)) addMetricNumber(metrics.images, m[1]);
+  for (const m of summary.matchAll(/(?:待执行|排队)[^\d]{0,6}(\d+)/g)) addMetricNumber(metrics.pending, m[1]);
+}
+
+const TELEMETRY_MENTION_RULES = Object.freeze([
+  { metric: 'battery', regex: /(?:剩余)?电量(?:为|是|有|达|高达|剩余|约|约为|大约|目前|当前|还剩|还有|：|:|\s){0,6}(\d+(?:\.\d+)?)\s*%?/g },
+  { metric: 'battery', regex: /(\d+(?:\.\d+)?)\s*%\s*(?:的)?(?:剩余)?电量/g },
+  { metric: 'progress', regex: /(?:任务|巡检)?进度(?:为|是|达|已达|达到|约|约为|目前|当前|：|:|\s){0,6}(\d+(?:\.\d+)?)\s*%?/g },
+  { metric: 'progress', regex: /已完成(?:约)?\s*(\d+(?:\.\d+)?)\s*%/g },
+  { metric: 'alarms', regex: /(?:告警|报警)(?:记录|信息|数量|总数)?(?:为|是|有|共|共有|共计|检测到|发现|约|：|:|\s){0,6}(\d+)\s*(?:条|个|项|次)?/g },
+  { metric: 'alarms', regex: /(\d+)\s*(?:条|个|项|次)\s*(?:设备|任务)?(?:告警|报警)/g },
+  { metric: 'images', regex: /(?:抓拍|图片|照片)(?:数量|总数)?(?:为|是|有|共|共有|共计|：|:|\s){0,6}(\d+)\s*张/g },
+  { metric: 'images', regex: /(\d+)\s*张\s*(?:抓拍|巡检)?(?:图片|照片|抓拍图)/g },
+  { metric: 'pending', regex: /(?:待执行|排队中?)(?:任务)?(?:数|数量)?(?:为|是|有|共|共有|：|:|\s){0,6}(\d+)\s*(?:个|项|条)?/g },
+  { metric: 'pending', regex: /(\d+)\s*(?:个|项|条)\s*(?:待执行|排队中?)任务/g }
+]);
+
+export function verifyNumericFacts(text, observations = []) {
   const str = String(text ?? '');
-  const observed = new Set();
+  const observedByMetric = {
+    battery: new Set(),
+    progress: new Set(),
+    alarms: new Set(),
+    images: new Set(),
+    pending: new Set()
+  };
+
   for (const obs of Array.isArray(observations) ? observations : []) {
     const payload = obs?.data ?? obs;
-    collectObservedNumbers(payload, observed);
-    collectDerivedCounts(payload, observed);
-    if (obs?.summary) collectObservedNumbers(obs.summary, observed);
-  }
-  if (typeof userText === 'string' && userText) {
-    collectObservedNumbers(userText, observed);
+    const hint = obs?.args?.kind ?? (obs?.name === 'query_device_alarms' ? 'alarms' : '');
+    collectMetricNumbersFromObject(payload, observedByMetric, hint);
+    if (obs?.summary) collectMetricNumbersFromSummary(obs.summary, observedByMetric);
   }
 
-  // Strip benign markdown bullet numbering at line starts (e.g. "1. ", "2) ")
-  const cleaned = str.replace(/(?:^|\n)\s*\d+[.)、]\s+/g, '\n');
-  const mentioned = [];
-  for (const match of cleaned.matchAll(/\d+(?:\.\d+)?/g)) {
-    mentioned.push(match[0]);
-  }
-
-  const ungrounded = [];
-  for (const rawNum of mentioned) {
-    const normalized = String(Number(rawNum));
-    if (!observed.has(rawNum) && !observed.has(normalized)) {
-      ungrounded.push(rawNum);
+  const mentions = [];
+  for (const rule of TELEMETRY_MENTION_RULES) {
+    for (const match of str.matchAll(rule.regex)) {
+      mentions.push({ index: match.index ?? 0, metric: rule.metric, raw: match[1] });
     }
   }
+  mentions.sort((a, b) => a.index - b.index);
+
+  const ungrounded = [];
+  for (const { metric, raw } of mentions) {
+    const normalized = String(Number(raw));
+    const allowed = observedByMetric[metric];
+    if (!allowed.has(raw) && !allowed.has(normalized)) {
+      ungrounded.push(raw);
+    }
+  }
+
+  const observedNumbers = [
+    ...new Set(Object.values(observedByMetric).flatMap(set => [...set]))
+  ];
 
   return {
     valid: ungrounded.length === 0,
     ungroundedNumbers: [...new Set(ungrounded)],
-    observedNumbers: [...observed]
+    observedNumbers
   };
 }
 

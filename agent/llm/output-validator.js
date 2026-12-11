@@ -29,7 +29,12 @@ export const queryHelp = '请说明想查询的对象和信息，例如「默认
 export const intents = [
   'create', 'create_schedule', 'update_schedule', 'list_schedules', 'get_schedule', 'list_runs',
   'status', 'alarms', 'cancel', 'device_status', 'device_battery', 'device_alarms', 'current_task',
-  'images', 'model_info', 'hold', 'clarify', 'recall', 'chat', 'unknown', 'resolve_location', 'list_locations'
+  'images', 'model_info', 'hold', 'clarify', 'recall', 'chat', 'unknown', 'resolve_location', 'list_locations',
+  'confirm_card'
+];
+
+export const confirmCardChoices = [
+  'submit', 'interrupt', 'activate_schedule', 'cancel', 'dismiss', 'edit', 'refresh', 'clarify_preempt'
 ];
 
 export const actionIntents = ['create', 'create_schedule', 'update_schedule'];
@@ -152,6 +157,23 @@ export function validateOutput(input) {
     const queries = validateQueries(input.queries);
     if (!queries || Object.keys(input).some(key => !['intent', 'queries', 'thought'].includes(key))) throw new ModelError('MODEL_QUERY', queryHelp);
     return { intent: 'query', queries, ...(thought && { thought }) };
+  }
+  if (input?.intent === 'confirm_card') {
+    if (typeof input.choice !== 'string' || !confirmCardChoices.includes(input.choice)) {
+      throw new ModelError('MODEL_CONFIRM_CARD', `confirm_card 必须包含有效的 choice（${confirmCardChoices.join('/')}）。`);
+    }
+    if (input.card_id != null && !safeText(input.card_id)) {
+      throw new ModelError('MODEL_CONFIRM_CARD', 'confirm_card 的 card_id 必须是非空字符串。');
+    }
+    if (Object.keys(input).some(key => !['intent', 'choice', 'card_id', 'thought'].includes(key))) {
+      throw new ModelError('MODEL_CONFIRM_CARD', 'confirm_card 仅允许包含 intent、choice、card_id 与 thought。');
+    }
+    return {
+      intent: 'confirm_card',
+      choice: input.choice,
+      ...(input.card_id != null && { card_id: input.card_id.trim() }),
+      ...(thought && { thought })
+    };
   }
   if (input?.intent === 'submit_task') input = { ...input, intent: 'create' };
   if (input?.intent === 'schedule') input = { ...input, intent: input.scheduleId ? 'update_schedule' : 'create_schedule' };
@@ -302,6 +324,10 @@ export function validateOutput(input) {
     if (!validFilters(input.filters)) throw new ModelError('MODEL_LOCATION_FILTER', '请重新说明要查询的区域或检测类型。');
     result.filters = input.filters;
   }
+  if (input.intent === 'chat' && Object.hasOwn(input, 'digression') && input.digression !== undefined) {
+    if (typeof input.digression !== 'boolean') throw new Error('digression 必须是布尔值。');
+    result.digression = input.digression;
+  }
   if (input.intent === 'create' && Object.hasOwn(input, 'recurrence')) {
     if (input.recurrence !== 'daily' && input.recurrence !== null) throw new Error('重复规则无效。');
     result.recurrence = input.recurrence;
@@ -320,6 +346,7 @@ export function validateOutput(input) {
     cancel: ['target', 'device', 'targetTaskId'], clarify: ['question', 'reason'], recall: ['query', 'sourceField'],
     images: ['limit', 'device', 'targetTaskId'], device_status: ['device'], device_battery: ['device'], device_alarms: ['device'], current_task: ['device'],
     status: ['device', 'targetTaskId'], alarms: ['device', 'targetTaskId'],
+    chat: ['digression'],
     resolve_location: ['device', 'area', 'queries'], list_locations: ['device', 'area', 'filters']
   };
   const filtered = Object.fromEntries(Object.entries(result).filter(([key]) =>

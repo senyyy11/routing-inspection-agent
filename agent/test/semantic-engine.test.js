@@ -219,16 +219,16 @@ test('embedding-client automatically splits inputs into batches of at most 10, m
 test('lexical-fallback matches colloquial points, detections, pinyin, and handles negation', () => {
   const pointDocs = buildPointDocs(catalog.points);
 
-  const coffeeHits = scoreLexical('喝咖啡那块', pointDocs);
-  assert.equal(coffeeHits[0].id, '1-3');
-  assert.ok(coffeeHits[0].score >= 0.55 && coffeeHits[0].score <= 1, `unexpected coffee score: ${coffeeHits[0].score}`);
+  const leavesPointHits = scoreLexical('1号枯叶', pointDocs);
+  assert.equal(leavesPointHits[0].id, 'pt-leaves-001');
+  assert.ok(leavesPointHits[0].score >= 0.55 && leavesPointHits[0].score <= 1, `unexpected leaves point score: ${leavesPointHits[0].score}`);
 
-  const corridorHits = scoreLexical('篮球场喷泉过道', pointDocs);
-  assert.equal(corridorHits[0].id, '2-3');
-  assert.ok(corridorHits[0].score >= 0.55 && corridorHits[0].score <= 1, `unexpected corridor score: ${corridorHits[0].score}`);
+  const parkingPointHits = scoreLexical('二号车位', pointDocs);
+  assert.equal(parkingPointHits[0].id, 'pt-parking-002');
+  assert.ok(parkingPointHits[0].score >= 0.55 && parkingPointHits[0].score <= 1, `unexpected parking point score: ${parkingPointHits[0].score}`);
 
-  const pinyinHits = scoreLexical('kafeidian', pointDocs);
-  assert.equal(pinyinHits[0].id, '1-3');
+  const pinyinHits = scoreLexical('chuanghu001', pointDocs);
+  assert.equal(pinyinHits[0].id, 'pt-window-001');
   assert.ok(pinyinHits[0].score >= 0.55);
 
   const detectionDocs = buildDetectionDocs(catalog);
@@ -244,9 +244,10 @@ test('lexical-fallback matches colloquial points, detections, pinyin, and handle
   assert.equal(windowHits[0].doc.metadata.code, 'window');
   assert.ok(windowHits[0].score >= 0.55);
 
-  const illegalParkingHits = scoreLexical('看看有没有车辆违停乱停车', detectionDocs);
-  assert.equal(illegalParkingHits[0].doc.metadata.code, 'illegal_parking');
-  assert.equal(illegalParkingHits[0].doc.metadata.supported, false);
+  const parkingHits = scoreLexical('看看有没有空车位和停车位', detectionDocs);
+  assert.equal(parkingHits[0].doc.metadata.code, 'parking');
+  assert.equal(parkingHits[0].doc.metadata.supported, true);
+  assert.ok(parkingHits[0].score >= 0.55);
 
   // Chinese number normalization: two-digit, hundred-digit, 幺/〇, and non-digit protection
   assert.equal(normalizeChineseNumbers('去十四号点位和二十三号点看看'), '去14号点位和23号点看看');
@@ -300,10 +301,10 @@ test('semantic vector-store computes exact Float32Array cosine, incremental cont
 
   const embedCalls = [];
   const vectorTable = {
-    '咖啡厅 篮球场': [1, 0, 0],
-    '东门 园区东门': [0, 1, 0],
-    '咖啡厅 篮球场 翻新': [0.9, 0.1, 0],
-    '喝杯美式那块': [1, 0, 0]
+    '巡检点001-落叶 默认区域1': [1, 0, 0],
+    '巡检点001-车位 默认区域1': [0, 1, 0],
+    '巡检点001-落叶 默认区域1 更新': [0.9, 0.1, 0],
+    '地上树叶那块': [1, 0, 0]
   };
   let failEmbed = false;
   const fakeEmbedClient = {
@@ -322,8 +323,8 @@ test('semantic vector-store computes exact Float32Array cosine, incremental cont
 
   const index = createSemanticIndex({ embeddingClient: fakeEmbedClient, persistence, model: 'embed-v1', alpha: 0.7 });
   const items = [
-    { id: '1-3', text: '咖啡厅 篮球场', terms: ['咖啡厅'] },
-    { id: '4-3', text: '东门 园区东门', terms: ['东门'] }
+    { id: 'pt-leaves-001', text: '巡检点001-落叶 默认区域1', terms: ['巡检点001-落叶', '1号落叶'] },
+    { id: 'pt-parking-001', text: '巡检点001-车位 默认区域1', terms: ['巡检点001-车位', '1号车位'] }
   ];
 
   // First sync embeds both items
@@ -341,13 +342,13 @@ test('semantic vector-store computes exact Float32Array cosine, incremental cont
 
   // Modify 1 item's text -> embeds ONLY that 1 item
   const updatedItems = [
-    { id: '1-3', text: '咖啡厅 篮球场 翻新', terms: ['咖啡厅'] },
-    { id: '4-3', text: '东门 园区东门', terms: ['东门'] }
+    { id: 'pt-leaves-001', text: '巡检点001-落叶 默认区域1 更新', terms: ['巡检点001-落叶', '1号落叶'] },
+    { id: 'pt-parking-001', text: '巡检点001-车位 默认区域1', terms: ['巡检点001-车位', '1号车位'] }
   ];
   const sync3 = await index.syncCorpus('point', updatedItems);
   assert.equal(sync3.synced, 1);
   assert.equal(sync3.cached, 1);
-  assert.deepEqual(embedCalls[1], ['咖啡厅 篮球场 翻新']);
+  assert.deepEqual(embedCalls[1], ['巡检点001-落叶 默认区域1 更新']);
 
   // Fresh index hydrates from persistence with 0 embed calls
   const indexRehydrated = createSemanticIndex({ embeddingClient: fakeEmbedClient, persistence, model: 'embed-v1', alpha: 0.7 });
@@ -356,21 +357,21 @@ test('semantic vector-store computes exact Float32Array cosine, incremental cont
   assert.equal(sync4.cached, 2);
   assert.equal(embedCalls.length, 2);
 
-  // Hybrid search: cosine = 1.0 (for '咖啡厅 篮球场' restored) -> verify exact alpha * cosine + (1 - alpha) * lexical
+  // Hybrid search: cosine = 1.0 (for '巡检点001-落叶 默认区域1' restored) -> verify exact alpha * cosine + (1 - alpha) * lexical
   await index.syncCorpus('point', items);
-  const res = await index.search('point', '喝杯美式那块', { topK: 2, minScore: 0.5, alpha: 0.7 });
+  const res = await index.search('point', '地上树叶那块', { topK: 2, minScore: 0.5, alpha: 0.7 });
   assert.equal(res.degraded, false);
-  assert.equal(res.results[0].id, '1-3');
+  assert.equal(res.results[0].id, 'pt-leaves-001');
   assert.equal(res.results[0].cosineScore, 1);
   const expectedHybrid = Number((0.7 * 1 + 0.3 * res.results[0].lexicalScore).toFixed(4));
   assert.equal(res.results[0].score, expectedHybrid);
 
   // Embedding failure at query time -> automatic lexical degradation with degraded: true
   failEmbed = true;
-  const degradedRes = await index.search('point', '东边门口', { topK: 2, minScore: 0.5 });
+  const degradedRes = await index.search('point', '001停车位', { topK: 2, minScore: 0.5 });
   assert.equal(degradedRes.degraded, true);
   assert.equal(degradedRes.degradeReason, 'timeout');
-  assert.equal(degradedRes.results[0].id, '4-3');
+  assert.equal(degradedRes.results[0].id, 'pt-parking-001');
   assert.equal(degradedRes.results[0].cosineScore, null);
 });
 
@@ -437,9 +438,12 @@ test('intent-seeds covers >= 8 seeds per intent and matcher runs both lexical de
   assert.ok(intentSeeds.some(s => s.isCounterExample && s.intent === 'query'));
   const detectionDocs = buildDetectionDocs(catalog);
   const routeGroupDocs = buildRouteGroupDocs(catalog);
-  assert.equal(detectionDocs.filter(d => d.metadata.supported).length, 3);
-  assert.equal(detectionDocs.some(d => d.metadata.code === 'illegal_parking' && !d.metadata.supported), true);
-  assert.ok(routeGroupDocs.length >= 9);
+  assert.equal(detectionDocs.filter(d => d.metadata.supported).length, 4);
+  assert.deepEqual(
+    detectionDocs.filter(d => d.metadata.supported).map(d => d.metadata.code).sort(),
+    ['fire', 'leaves', 'parking', 'window']
+  );
+  assert.ok(routeGroupDocs.length >= 3);
 
   // Dynamic route_group & detection corpus reacts to custom catalog without hardcoded names
   const customCatalog = {
@@ -471,20 +475,20 @@ test('intent-seeds covers >= 8 seeds per intent and matcher runs both lexical de
   });
 
   const turn1 = await lexicalMatcher.matchTurn({
-    text: '现在去105号楼南侧西看看窗户关没关',
+    text: '现在去巡检点001-窗户看看窗户关没关',
     catalog,
     deviceId: 'dog-001',
-    uiScopeArea: '105号楼'
+    uiScopeArea: '默认区域1'
   });
   assert.equal(turn1.degraded, true);
   assert.equal(turn1.degradeReason, 'unconfigured');
   assert.equal(typeof turn1.latencyMs, 'number');
   assert.equal(turn1.intents[0].intent, 'create');
-  assert.equal(turn1.points[0].point_id, '1-1');
+  assert.equal(turn1.points[0].point_id, 'pt-window-001');
   assert.equal(turn1.points[0].match_by, 'semantic_lexical');
   assert.equal(turn1.detections[0].code, 'window');
-  assert.ok(turn1.anchorTerms.includes('105号楼南侧西'));
-  assert.ok(turn1.anchorTerms.includes('105号楼'));
+  assert.ok(turn1.anchorTerms.includes('巡检点001-窗户'));
+  assert.ok(turn1.anchorTerms.includes('默认区域1'));
 
   const negTurn = await lexicalMatcher.matchTurn({
     text: '不要取消，只查进度',
@@ -508,10 +512,10 @@ test('intent-seeds covers >= 8 seeds per intent and matcher runs both lexical de
   });
   assert.equal(negCreateScheduleListTurn.intents[0].intent, 'query');
 
-  const matchPts = await lexicalMatcher.matchPoints('喷泉过道', catalog.points, { deviceId: 'dog-001', minScore: 0.5 });
+  const matchPts = await lexicalMatcher.matchPoints('001枯叶', catalog.points, { deviceId: 'dog-001', minScore: 0.5 });
   assert.equal(matchPts.degraded, true);
-  assert.equal(matchPts.candidates[0].point_id, '2-3');
-  assert.equal(matchPts.candidates[0].name, '篮球场过道');
+  assert.equal(matchPts.candidates[0].point_id, 'pt-leaves-001');
+  assert.equal(matchPts.candidates[0].name, '巡检点001-落叶');
 
   const snap = metrics.snapshot();
   assert.ok(snap.semantic.total >= 5);
@@ -522,11 +526,11 @@ test('intent-seeds covers >= 8 seeds per intent and matcher runs both lexical de
   let queryEmbedCount = 0;
   const hashVector = text => {
     const v = new Float32Array(6);
-    if (/105号楼南侧西|window|窗/.test(text)) v[0] += 1;
-    if (/违停|乱停车|illegal_parking/.test(text)) v[1] += 1;
-    if (/国旗杆|旗杆|喷泉|落叶|leaves/.test(text)) v[2] += 1;
-    if (/火情|起火|明火|咖啡厅/.test(text)) v[3] += 1;
-    if (/篮球场过道|过道/.test(text)) v[4] += 1;
+    if (/巡检点001-窗户|window|窗/.test(text)) v[0] += 1;
+    if (/车位|停车位|parking/.test(text)) v[1] += 1;
+    if (/巡检点002-落叶|002落叶|2号落叶|落叶|leaves/.test(text)) v[2] += 1;
+    if (/火情|起火|明火|001起点/.test(text)) v[3] += 1;
+    if (/途径点/.test(text)) v[4] += 1;
     if (/不要取消|只查|进度|状态|电量/.test(text)) v[5] += 1;
     if (v.every(x => x === 0)) v[0] = 0.01;
     return v;
@@ -544,12 +548,12 @@ test('intent-seeds covers >= 8 seeds per intent and matcher runs both lexical de
     config: { minScore: 0.5, topK: 4, alpha: 0.7 }
   });
   const hybridTurn = await hybridMatcher.matchTurn({
-    text: '国旗杆那边是不是落叶很多',
+    text: '巡检点002-落叶那边是不是落叶很多',
     catalog,
     deviceId: 'dog-001'
   });
   assert.equal(hybridTurn.degraded, false);
-  assert.equal(hybridTurn.points[0].point_id, '3-3');
+  assert.equal(hybridTurn.points[0].point_id, 'pt-leaves-002');
   assert.equal(hybridTurn.points[0].match_by, 'semantic_vector');
   assert.equal(hybridTurn.detections[0].code, 'leaves');
   assert.equal(queryEmbedCount, 1, 'matchTurn should embed the user query once and share across all corpora');

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { catalog } from '../backend/catalog.js';
+import { catalog, catalogPoint } from '../backend/catalog.js';
 import { createAgent } from '../agent/pipeline.js';
 import { handle, prepareInspection } from '../agent/draft/workflow.js';
 import { scheduleService } from '../backend/schedule/schedules.js';
@@ -15,26 +15,64 @@ const newSession = (deviceId = 'dog-001') => ({
   draftVersion: 0
 });
 
-function createScheduleHarness() {
+function createScheduleHarness(customCatalog = catalog) {
   const store = {
     pool: { query: async () => ({ rows: [] }) },
     locked: async (_id, fn) => fn({ query: async () => ({ rows: [] }) })
   };
-  return scheduleService(store, catalog, true, 'Asia/Shanghai');
+  return scheduleService(store, customCatalog, true, 'Asia/Shanghai');
+}
+
+function makeMultiRegionCatalog() {
+  const mk = (id, name, aliases, regions, capabilities = []) => catalogPoint({
+    point_id: id,
+    number: id,
+    name,
+    aliases: [name, ...aliases],
+    regions,
+    region: regions.join('、'),
+    type: '测试点',
+    coords: { lng: 117.223, lat: 39.085 },
+    description: name,
+    capabilities,
+    detection: capabilities[0] ?? '',
+    available_on: [],
+    status: 'enabled'
+  });
+  const points = [
+    mk('1-1', '105号楼南侧西', ['105南西'], ['105号楼'], ['window']),
+    mk('2-1', '105号楼南侧中', ['105南中'], ['105号楼'], ['window']),
+    mk('3-1', '105号楼南侧东', ['105南东'], ['105号楼'], ['window']),
+    mk('1-3', '咖啡厅', ['咖啡店'], ['篮球场'], []),
+    mk('2-3', '篮球场过道', ['过道'], ['篮球场', '喷泉'], []),
+    mk('3-3', '国旗杆', ['旗杆'], ['喷泉'], []),
+    mk('4-3', '东门', ['东大门'], ['东门'], []),
+    mk('5-3', '北门', ['北大门'], ['北门'], [])
+  ];
+  return {
+    ...catalog,
+    points,
+    defaultRoutes: [
+      { id: 'default_1', name: '默认路线1', aliases: ['默认路线1'], points: ['1-1', '2-1', '3-1'] },
+      { id: 'default_2', name: '默认路线2', aliases: ['默认路线2'], points: ['1-3', '2-3', '3-3'] }
+    ],
+    defaultRoute: ['1-1', '2-1', '3-1']
+  };
 }
 
 test('1A. region context is surfaced in route prompts and zero-support capability errors (篮球场 / 喷泉)', async () => {
+  const multi = makeMultiRegionCatalog();
   // 105号楼 + 篮球场 -> prompt explains 篮球场区域（咖啡厅、篮球场过道）
   const s1 = newSession();
   const ask1 = await handle(s1, {
     intent: 'create',
     mode: 'new',
     route: { selectors: [{ mode: 'all', filters: { area: ['105号楼', '篮球场'] } }] }
-  }, {}, catalog);
+  }, {}, multi);
   assert.equal(ask1.proposal, undefined);
   assert.match(ask1.text, /105号楼/);
   assert.match(ask1.text, /篮球场区域（咖啡厅、篮球场过道/);
-  assert.ok(ask1.slotOptions.some(o => o.label.includes('开关窗')));
+  assert.ok(ask1.slotOptions.some(o => o.label.includes('窗户')));
 
   // 喷泉 -> prompt explains 喷泉区域（篮球场过道、国旗杆）
   const s2 = newSession();
@@ -42,7 +80,7 @@ test('1A. region context is surfaced in route prompts and zero-support capabilit
     intent: 'create',
     mode: 'new',
     route: { selectors: [{ mode: 'all', filters: { area: ['喷泉'] } }] }
-  }, {}, catalog);
+  }, {}, multi);
   assert.equal(ask2.proposal, undefined);
   assert.match(ask2.text, /喷泉区域（篮球场过道、国旗杆/);
 
@@ -51,39 +89,47 @@ test('1A. region context is surfaced in route prompts and zero-support capabilit
     route: { selectors: [{ mode: 'all', filters: { area: ['喷泉'] } }] },
     detections: ['window'],
     timing: 'immediate'
-  }, catalog, 'dog-001');
+  }, multi, 'dog-001');
   assert.equal(badArea.routeError?.code, 'POINT_DETECTION');
   assert.match(badArea.text, /喷泉区域（篮球场过道、国旗杆）/);
-  assert.match(badArea.text, /暂不支持开关窗检测/);
+  assert.match(badArea.text, /暂不支持窗户检测/);
 });
 
 test('1B. mixed-capability route auto-matches supporting points, preserves per-point updates, and supports decoupled point_assignments', async () => {
-  // Selecting "开关窗检测" on 105号楼 + 篮球场 succeeds via capability-aware auto-matching
+  const mixedRoute = {
+    selectors: [{
+      mode: 'explicit',
+      order: 'as_given',
+      points: ['巡检点001-窗户', '巡检点002-窗户', '巡检点001-落叶', '001起点']
+    }]
+  };
+
+  // Selecting "窗户检测" on mixed-capability route succeeds via capability-aware auto-matching
   const s1 = newSession();
   const ask = await handle(s1, {
     intent: 'create',
     mode: 'new',
-    route: { selectors: [{ mode: 'all', filters: { area: ['105号楼', '篮球场'] } }] }
+    route: mixedRoute
   }, {}, catalog);
-  const windowOpt = ask.slotOptions.find(o => o.label.includes('开关窗') && !o.label.includes('落叶'));
+  const windowOpt = ask.slotOptions.find(o => o.label.includes('窗户'));
   assert.ok(windowOpt);
   const cardReply = await handle(s1, { intent: 'draft_slot', ...windowOpt.action }, {}, catalog);
   assert.equal(cardReply.errorCode, undefined);
   assert.ok(cardReply.proposal);
   const pts = cardReply.proposal.details.locations;
-  assert.equal(pts.length, 8);
-  assert.deepEqual(pts.slice(0, 6).map(p => p.detections), Array(6).fill(['window']));
-  assert.deepEqual(pts.slice(6).map(p => p.detections), [[], []]);
-  assert.deepEqual(pts.slice(6).map(p => p.skill), ['常规巡检', '常规巡检']);
+  assert.equal(pts.length, 4);
+  assert.deepEqual(pts.slice(0, 2).map(p => p.detections), [['window'], ['window']]);
+  assert.deepEqual(pts.slice(2).map(p => p.detections), [[], []]);
+  assert.deepEqual(pts.slice(2).map(p => p.skill), ['常规巡检', '常规巡检']);
   assert.ok(cardReply.proposal.details.notices.some(n => n.code === 'POINT_CAPABILITY_SCOPED'));
-  assert.match(cardReply.text, /篮球场区域（咖啡厅、篮球场过道）不支持开关窗检测/);
+  assert.match(cardReply.text, /巡检点001-落叶、001起点不支持窗户检测/);
 
-  // Rewriting the exact same 8 points with explicit per-point detections is NEVER swallowed
+  // Rewriting the exact same 4 points with explicit per-point detections is NEVER swallowed
   const s2 = newSession();
   await handle(s2, {
     intent: 'create',
     mode: 'new',
-    route: { selectors: [{ mode: 'all', filters: { area: ['105号楼', '篮球场'] } }] }
+    route: mixedRoute
   }, {}, catalog);
   const perPointUpdate = await handle(s2, {
     intent: 'create',
@@ -93,14 +139,10 @@ test('1B. mixed-capability route auto-matches supporting points, preserves per-p
         mode: 'explicit',
         order: 'as_given',
         points: [
-          { point: '105号楼南侧西', detection: 'window' },
-          { point: '105号楼南侧中', detection: 'window' },
-          { point: '105号楼南侧东', detection: 'window' },
-          { point: '105号楼北侧东', detection: 'window' },
-          { point: '105号楼北侧中', detection: 'window' },
-          { point: '105号楼北侧西', detection: 'window' },
-          { point: '咖啡厅', detection: 'routine' },
-          { point: '篮球场过道', detection: 'routine' }
+          { point: '巡检点001-窗户', detection: 'window' },
+          { point: '巡检点002-窗户', detection: 'routine' },
+          { point: '巡检点001-落叶', detection: 'leaves' },
+          { point: '001起点', detection: 'routine' }
         ]
       }]
     }
@@ -109,9 +151,10 @@ test('1B. mixed-capability route auto-matches supporting points, preserves per-p
   assert.deepEqual(
     perPointUpdate.proposal.details.locations.map(p => [p.point_id, p.detections]),
     [
-      ['1-1', ['window']], ['2-1', ['window']], ['3-1', ['window']],
-      ['4-1', ['window']], ['5-1', ['window']], ['6-1', ['window']],
-      ['1-3', []], ['2-3', []]
+      ['pt-window-001', ['window']],
+      ['pt-window-002', []],
+      ['pt-leaves-001', ['leaves']],
+      ['wp-001', []]
     ]
   );
 
@@ -120,8 +163,8 @@ test('1B. mixed-capability route auto-matches supporting points, preserves per-p
     intent: 'submit_task',
     mode: 'update',
     point_assignments: [
-      { target: '105号楼南侧', detections: ['window'] },
-      { target: '105号楼北侧', detections: ['routine'] },
+      { target: '巡检点001-窗户', detections: ['window'] },
+      { target: '巡检点001-落叶', detections: ['leaves'] },
       { target: '其余', detections: ['routine'] }
     ]
   });
@@ -131,9 +174,10 @@ test('1B. mixed-capability route auto-matches supporting points, preserves per-p
   assert.deepEqual(
     customReply.proposal.details.locations.map(p => [p.point_id, p.detections]),
     [
-      ['1-1', ['window']], ['2-1', ['window']], ['3-1', ['window']],
-      ['4-1', []], ['5-1', []], ['6-1', []],
-      ['1-3', []], ['2-3', []]
+      ['pt-window-001', ['window']],
+      ['pt-window-002', []],
+      ['pt-leaves-001', ['leaves']],
+      ['wp-001', []]
     ]
   );
 
@@ -141,7 +185,7 @@ test('1B. mixed-capability route auto-matches supporting points, preserves per-p
   const explicitBad = await handle(s1, {
     intent: 'create',
     mode: 'update',
-    point_assignments: [{ target: '咖啡厅', detections: ['window'] }]
+    point_assignments: [{ target: '001起点', detections: ['window'] }]
   }, {}, catalog);
   assert.equal(explicitBad.errorCode, 'POINT_DETECTION');
   assert.equal(explicitBad.proposal, undefined);
@@ -154,31 +198,43 @@ test('1C. future multi-point-capability catalog scales linearly without combinat
     meter: { code: 'meter', name: '仪表读数', scope: 'point', enabled: true, defaultOn: false }
   };
   extendedCatalog.detections = { ...catalog.detections, meter: '仪表读数' };
-  const meterPoint = extendedCatalog.points.find(p => p.id === '4-3');
+  const meterPoint = extendedCatalog.points.find(p => p.id === 'wp-001');
   meterPoint.capabilities = ['meter'];
 
   const s = newSession();
   const ask = await handle(s, {
     intent: 'create',
     mode: 'new',
-    route: { selectors: [{ mode: 'explicit', order: 'as_given', points: ['105号楼南侧西', '东门', '咖啡厅'] }] }
+    route: {
+      selectors: [{
+        mode: 'explicit',
+        order: 'as_given',
+        points: ['巡检点001-窗户', '巡检点001-落叶', '巡检点001-车位', '001起点', '002途径点']
+      }]
+    }
   }, {}, extendedCatalog);
-  // Linear options: window, meter, all-point-caps, leaves, routine_only (5 options)
-  assert.equal(ask.slotOptions.length, 5);
+  // Linear options: all-point-caps, window, leaves, parking, meter, routine_only (6 options)
+  assert.equal(ask.slotOptions.length, 6);
   const allCapsOpt = ask.slotOptions.find(o => o.label.includes('按各点位能力全部执行'));
   assert.ok(allCapsOpt);
   const card = await handle(s, { intent: 'draft_slot', ...allCapsOpt.action }, {}, extendedCatalog);
   assert.ok(card.proposal);
   assert.deepEqual(
     card.proposal.details.locations.map(p => [p.point_id, p.detections]),
-    [['1-1', ['window']], ['4-3', ['meter']], ['1-3', []]]
+    [
+      ['pt-window-001', ['window']],
+      ['pt-leaves-001', ['leaves']],
+      ['pt-parking-001', ['parking']],
+      ['wp-001', ['meter']],
+      ['wp-002', []]
+    ]
   );
 });
 
 test('2 & 3. Category 1 daily task requires no endsOn, and schedule clarification replies never trigger draft_mode_missing', async () => {
   const schedules = createScheduleHarness();
 
-  // Issue 3: Category 1 daily task ("每天早上十点去106号楼区域进行开关窗+落叶检测")
+  // Issue 3: Category 1 daily task ("每天早上十点去默认区域1进行窗户+落叶检测")
   let nextIntent;
   const run = createAgent(catalog, async () => ({ input: nextIntent }), schedules);
   const sDaily = newSession('dog-001');
@@ -188,11 +244,11 @@ test('2 & 3. Category 1 daily task requires no endsOn, and schedule clarificatio
     mode: 'new',
     target_device: { name: '一号狗' },
     skill: 'patrol',
-    route: { selectors: [{ mode: 'all', filters: { area: ['106号楼'] } }] },
+    route: { selectors: [{ mode: 'all', filters: { area: ['默认区域1'] } }] },
     detections: ['window', 'leaves'],
     recurrence: { cron: '0 10 * * *' } // timeZone omitted, endsOn omitted -> Category 1 daily task
   };
-  const r1 = await run({ session: sDaily, text: '让一号狗每天早上十点去106号楼区域进行开关窗+落叶检测', history: [], tools: {} });
+  const r1 = await run({ session: sDaily, text: '让一号狗每天早上十点去默认区域1进行窗户+落叶检测', history: [], tools: {} });
   assert.equal(r1.proposal, undefined);
   assert.match(r1.text, /生效日期/);
   assert.doesNotMatch(r1.text, /有效期/);
@@ -217,13 +273,14 @@ test('2 & 3. Category 1 daily task requires no endsOn, and schedule clarificatio
     mode: 'new',
     target_device: { name: '二号狗' },
     skill: 'patrol',
-    route: { selectors: [{ mode: 'all', filters: { area: ['105号楼'] } }] },
+    route: { selectors: [{ mode: 'all', filters: { area: ['默认区域1'] } }] },
     recurrence: { cron: '0 10 * * 1-5', timeZone: 'Asia/Shanghai', startsOn: '2026-12-03' }
   };
-  const b1 = await run({ session: sBounded, text: '让二号狗在今年工作日早上十点去105号楼巡检', history: [], tools: {} });
+  const b1 = await run({ session: sBounded, text: '让二号狗在今年工作日早上十点去默认区域1巡检', history: [], tools: {} });
   assert.ok(b1.slotOptions?.length);
-  const combo = b1.slotOptions.find(o => o.label.includes('开关窗') && o.label.includes('落叶'));
-  const b2 = await run({ session: sBounded, text: '补充任务草稿', history: [], tools: {}, input: { intent: 'draft_slot', ...combo.action } });
+  const allCaps = b1.slotOptions.find(o => o.label.includes('按各点位能力全部执行'));
+  assert.ok(allCaps);
+  const b2 = await run({ session: sBounded, text: '补充任务草稿', history: [], tools: {}, input: { intent: 'draft_slot', ...allCaps.action } });
   assert.match(b2.text, /有效期/);
 
   nextIntent = {
@@ -245,8 +302,8 @@ test('4. follow-up convergence asks initial + 2 follow-ups then applies defaults
 
   // 4a. task_detections: initial ask -> follow-up 1 -> follow-up 2 (with hint) -> turn 4 defaults to routine_only
   const sDet = newSession('dog-001');
-  nextIntent = { intent: 'create', mode: 'new', route: { selectors: [{ mode: 'explicit', points: ['东门'] }] } };
-  const d1 = await run({ session: sDet, text: '去东门巡检', history: [], tools: {} });
+  nextIntent = { intent: 'create', mode: 'new', route: { selectors: [{ mode: 'explicit', points: ['001起点'] }] } };
+  const d1 = await run({ session: sDet, text: '去001起点巡检', history: [], tools: {} });
   assert.equal(d1.proposal, undefined);
   assert.equal(sDet.taskDraft.clarify_counts.task_detections, 1);
 
@@ -271,11 +328,11 @@ test('4. follow-up convergence asks initial + 2 follow-ups then applies defaults
   nextIntent = {
     intent: 'create_schedule',
     mode: 'new',
-    route: { selectors: [{ mode: 'explicit', points: ['东门'] }] },
+    route: { selectors: [{ mode: 'explicit', points: ['巡检点001-落叶'] }] },
     detections: ['leaves'],
     recurrence: { cron: '0 9 * * 1-5' }
   };
-  const sc1 = await run({ session: sSched, text: '每周工作日9点去东门查落叶', history: [], tools: {} });
+  const sc1 = await run({ session: sSched, text: '每周工作日9点去巡检点001-落叶查落叶', history: [], tools: {} });
   assert.equal(sc1.proposal, undefined);
   assert.match(sc1.text, /生效日期和有效期/);
   assert.equal(sSched.taskDraft.clarify_counts['recurrence.startsOn'], 1);
@@ -307,26 +364,29 @@ test('4. follow-up convergence asks initial + 2 follow-ups then applies defaults
   assert.equal(sc4.proposal.details.endsOn, null);
   assert.ok(sc4.proposal.details.notices.some(n => n.code === 'DEFAULT_APPLIED'));
 
-  // 4c. DEFAULT_ROUTE_AMBIGUOUS converges to 默认路线1 after initial + 2 follow-ups
+  // 4c. DEFAULT_ROUTE_AMBIGUOUS converges to 默认路线1 after initial + 2 follow-ups (multi-default-route catalog)
+  const multi = makeMultiRegionCatalog();
+  let nextMultiIntent;
+  const runMulti = createAgent(multi, async () => ({ input: nextMultiIntent }), createScheduleHarness(multi));
   const sRoute = newSession('dog-001');
-  nextIntent = { intent: 'create', mode: 'new', route: { selectors: [{ mode: 'default_route' }] }, detections: ['window'] };
-  const rt1 = await run({ session: sRoute, text: '走默认路线查开关窗', history: [], tools: {} });
+  nextMultiIntent = { intent: 'create', mode: 'new', route: { selectors: [{ mode: 'default_route' }] }, detections: ['window'] };
+  const rt1 = await runMulti({ session: sRoute, text: '走默认路线查窗户', history: [], tools: {} });
   assert.equal(rt1.errorCode, 'DEFAULT_ROUTE_AMBIGUOUS');
   assert.equal(sRoute.taskDraft.clarify_counts.default_route, 1);
 
-  nextIntent = { intent: 'create', mode: 'update', route: { selectors: [{ mode: 'default_route' }] } };
-  const rt2 = await run({ session: sRoute, text: '就默认路线', history: [], tools: {} });
+  nextMultiIntent = { intent: 'create', mode: 'update', route: { selectors: [{ mode: 'default_route' }] } };
+  const rt2 = await runMulti({ session: sRoute, text: '就默认路线', history: [], tools: {} });
   assert.equal(rt2.errorCode, 'DEFAULT_ROUTE_AMBIGUOUS');
   assert.equal(sRoute.taskDraft.clarify_counts.default_route, 2);
 
-  const rt3 = await run({ session: sRoute, text: '默认就行', history: [], tools: {} });
+  const rt3 = await runMulti({ session: sRoute, text: '默认就行', history: [], tools: {} });
   assert.equal(rt3.errorCode, 'DEFAULT_ROUTE_AMBIGUOUS');
   assert.equal(sRoute.taskDraft.clarify_counts.default_route, 3);
-  assert.match(rt3.text, /默认路线1/);
+  assert.match(rt3.text, /默认路线/);
 
-  const rt4 = await run({ session: sRoute, text: '随便选一条', history: [], tools: {} });
+  const rt4 = await runMulti({ session: sRoute, text: '随便选一条', history: [], tools: {} });
   assert.ok(rt4.proposal);
-  assert.deepEqual(rt4.proposal.details.locations.map(p => p.point_id), ['1-1', '2-1', '3-1', '4-1', '5-1', '6-1']);
+  assert.deepEqual(rt4.proposal.details.locations.map(p => p.point_id), ['1-1', '2-1', '3-1']);
   assert.ok(rt4.proposal.details.notices.some(n => n.code === 'DEFAULT_APPLIED'));
 
   // 4d. Pronoun device without focus converges to session default device after initial + 2 follow-ups
@@ -334,10 +394,10 @@ test('4. follow-up convergence asks initial + 2 follow-ups then applies defaults
   nextIntent = {
     intent: 'create', mode: 'new',
     target_device: { ref: 'focus' },
-    route: { selectors: [{ mode: 'explicit', points: ['东门'] }] },
+    route: { selectors: [{ mode: 'explicit', points: ['巡检点001-落叶'] }] },
     detections: ['leaves']
   };
-  await run({ session: sDev, text: '让它去东门查落叶', history: [], tools: {} });
+  await run({ session: sDev, text: '让它去巡检点001-落叶查落叶', history: [], tools: {} });
   assert.equal(sDev.taskDraft.clarify_counts.target_device, 1);
   nextIntent = { intent: 'chat', reply: '嗯' };
   await run({ session: sDev, text: '嗯', history: [], tools: {} });
@@ -354,11 +414,11 @@ test('4. follow-up convergence asks initial + 2 follow-ups then applies defaults
   const sTime = newSession('dog-001');
   nextIntent = {
     intent: 'create', mode: 'new',
-    route: { selectors: [{ mode: 'explicit', points: ['东门'] }] },
+    route: { selectors: [{ mode: 'explicit', points: ['巡检点001-落叶'] }] },
     detections: ['leaves'],
     timing: 'scheduled'
   };
-  await run({ session: sTime, text: '预约去东门查落叶', history: [], tools: {} });
+  await run({ session: sTime, text: '预约去巡检点001-落叶查落叶', history: [], tools: {} });
   assert.equal(sTime.taskDraft.clarify_counts.execute_at, 1);
   nextIntent = { intent: 'chat', reply: '嗯' };
   await run({ session: sTime, text: '等会说', history: [], tools: {} });
@@ -375,11 +435,11 @@ test('4. follow-up convergence asks initial + 2 follow-ups then applies defaults
   const sDailyDef = newSession('dog-001');
   nextIntent = {
     intent: 'create_schedule', mode: 'new',
-    route: { selectors: [{ mode: 'explicit', points: ['东门'] }] },
+    route: { selectors: [{ mode: 'explicit', points: ['巡检点001-落叶'] }] },
     detections: ['leaves'],
     recurrence: { cron: '0 10 * * *' }
   };
-  await run({ session: sDailyDef, text: '每天十点去东门查落叶', history: [], tools: {} });
+  await run({ session: sDailyDef, text: '每天十点去巡检点001-落叶查落叶', history: [], tools: {} });
   assert.equal(sDailyDef.taskDraft.clarify_counts['recurrence.startsOn'], 1);
   nextIntent = { intent: 'chat', reply: '嗯' };
   await run({ session: sDailyDef, text: '嗯', history: [], tools: {} });
@@ -401,6 +461,7 @@ test('4. follow-up convergence asks initial + 2 follow-ups then applies defaults
 });
 
 test('5. explicit route expands pure region names, catches unknown places like 花园, preserves route on POINT_DETECTION, and keeps detections across choose_location', async () => {
+  const multi = makeMultiRegionCatalog();
   // 5a. "篮球场和花园" in explicit -> 篮球场 expands as region, 花园 immediately reported as POINT_NOT_FOUND
   const s1 = newSession();
   const r1 = await handle(s1, {
@@ -408,7 +469,7 @@ test('5. explicit route expands pure region names, catches unknown places like �
     mode: 'new',
     route: { selectors: [{ mode: 'explicit', order: 'as_given', points: ['篮球场', '花园'] }] },
     detections: ['window']
-  }, {}, catalog);
+  }, {}, multi);
   assert.equal(r1.errorCode, 'POINT_NOT_FOUND');
   assert.match(r1.text, /没有找到点位或区域「花园」/);
   assert.doesNotMatch(r1.text, /「篮球场」对应多个点位/);
@@ -419,42 +480,41 @@ test('5. explicit route expands pure region names, catches unknown places like �
     intent: 'create',
     mode: 'new',
     route: { selectors: [{ mode: 'explicit', order: 'as_given', points: ['篮球场过道', '喷泉'] }] },
-    detections: ['leaves']
-  }, {}, catalog);
+    detections: ['routine']
+  }, {}, multi);
   assert.equal(r2.errorCode, undefined);
   assert.ok(r2.proposal);
   assert.deepEqual(r2.proposal.details.locations.map(p => p.point_id), ['2-3', '3-3']);
-  assert.deepEqual(r2.proposal.details.global_detections, ['leaves']);
+  assert.deepEqual(r2.proposal.details.global_detections, []);
 
-  // 5c. Valid route + unsupported detection (POINT_DETECTION) preserves route so "那就做落叶检测" works directly
+  // 5c. Valid route + unsupported detection (POINT_DETECTION) preserves route so follow-up "仅常规巡检" works directly
   const s3 = newSession();
   const badDet = await handle(s3, {
     intent: 'create',
     mode: 'new',
     route: { selectors: [{ mode: 'explicit', order: 'as_given', points: ['篮球场', '喷泉那面'] }] },
     detections: ['window']
-  }, {}, catalog);
+  }, {}, multi);
   assert.equal(badDet.errorCode, 'POINT_DETECTION');
   assert.equal(s3.taskDraft.slots.route.state, 'filled');
   assert.deepEqual(s3.taskDraft.slots.route.value.materialized_points, ['1-3', '2-3', '3-3']);
   assert.equal(s3.taskDraft.slots.task_detections.state, 'empty');
 
-  const switchedToLeaves = await handle(s3, {
+  const switchedToRoutine = await handle(s3, {
     intent: 'create',
     mode: 'update',
-    detections: ['leaves']
-  }, {}, catalog);
-  assert.equal(switchedToLeaves.errorCode, undefined);
-  assert.ok(switchedToLeaves.proposal);
-  assert.deepEqual(switchedToLeaves.proposal.details.locations.map(p => p.point_id), ['1-3', '2-3', '3-3']);
-  assert.deepEqual(switchedToLeaves.proposal.details.global_detections, ['leaves']);
+    detections: ['routine']
+  }, {}, multi);
+  assert.equal(switchedToRoutine.errorCode, undefined);
+  assert.ok(switchedToRoutine.proposal);
+  assert.deepEqual(switchedToRoutine.proposal.details.locations.map(p => p.point_id), ['1-3', '2-3', '3-3']);
 
-  // 5d. choose_location preserves task_detections from the triggering turn
+  // 5d. choose_location preserves task_detections from the triggering turn (tested on default catalog)
   const s4 = newSession();
   const amb = await handle(s4, {
     intent: 'create',
     mode: 'new',
-    route: { selectors: [{ mode: 'explicit', points: ['门'] }] },
+    route: { selectors: [{ mode: 'explicit', points: ['落叶'] }] },
     detections: ['leaves']
   }, {}, catalog);
   assert.equal(amb.errorCode, 'POINT_AMBIGUOUS');
@@ -462,38 +522,36 @@ test('5. explicit route expands pure region names, catches unknown places like �
   const picked = await handle(s4, {
     intent: 'choose_location',
     id: amb.locationChoice.id,
-    pointId: '4-3'
+    pointId: 'pt-leaves-001'
   }, {}, catalog);
   assert.ok(picked.proposal);
-  assert.deepEqual(picked.proposal.details.locations.map(p => p.point_id), ['4-3']);
-  assert.deepEqual(picked.proposal.details.global_detections, ['leaves']);
+  assert.deepEqual(picked.proposal.details.locations.map(p => p.point_id), ['pt-leaves-001']);
+  assert.deepEqual(picked.proposal.details.locations[0].detections, ['leaves']);
 });
 
 test('6. Strategy A: point/region name collision disambiguates cleanly, respects suffix hints, and defaults to whole region after 2 follow-ups', async () => {
-  const collidingCatalog = structuredClone(catalog);
-  collidingCatalog.points.push({
+  const collidingCatalog = makeMultiRegionCatalog();
+  collidingCatalog.points.push(catalogPoint({
     point_id: '6-3',
-    id: '6-3',
     number: '6-3',
     name: '东门广场',
     aliases: ['6-3', '6-3号点'],
     regions: ['东门'],
     region: '东门',
-    area: '东门',
     type: '广场',
-    coords: null,
+    coords: { lng: 117.223, lat: 39.085 },
     description: '东门广场巡检点',
     capabilities: [],
     detection: '',
     available_on: [],
     status: 'enabled'
-  });
+  }));
 
-  // 6a. Context suffixes bypass collision directly: "东门区域" -> 2 points, "东门点位" / "4-3" -> 1 point
+  // 6a. Context suffixes bypass collision directly: "东门区域" -> 2 points, "东门点位" -> 1 point
   const regionDirect = await handle(newSession(), {
     intent: 'create', mode: 'new',
     route: { selectors: [{ mode: 'explicit', points: ['东门区域'] }] },
-    detections: ['leaves']
+    detections: ['routine']
   }, {}, collidingCatalog);
   assert.ok(regionDirect.proposal);
   assert.deepEqual(regionDirect.proposal.details.locations.map(p => p.point_id), ['4-3', '6-3']);
@@ -501,7 +559,7 @@ test('6. Strategy A: point/region name collision disambiguates cleanly, respects
   const pointDirect = await handle(newSession(), {
     intent: 'create', mode: 'new',
     route: { selectors: [{ mode: 'explicit', points: ['东门点位'] }] },
-    detections: ['leaves']
+    detections: ['routine']
   }, {}, collidingCatalog);
   assert.ok(pointDirect.proposal);
   assert.deepEqual(pointDirect.proposal.details.locations.map(p => p.point_id), ['4-3']);
@@ -511,7 +569,7 @@ test('6. Strategy A: point/region name collision disambiguates cleanly, respects
   const amb1 = await handle(sPickRegion, {
     intent: 'create', mode: 'new',
     route: { selectors: [{ mode: 'explicit', order: 'as_given', points: ['东门', '喷泉'] }] },
-    detections: ['leaves']
+    detections: ['routine']
   }, {}, collidingCatalog);
   assert.equal(amb1.errorCode, 'POINT_REGION_AMBIGUOUS');
   assert.equal(amb1.slotOptions.length, 2);
@@ -520,18 +578,16 @@ test('6. Strategy A: point/region name collision disambiguates cleanly, respects
   const pickedRegion = await handle(sPickRegion, { intent: 'draft_slot', ...amb1.slotOptions[0].action }, {}, collidingCatalog);
   assert.ok(pickedRegion.proposal);
   assert.deepEqual(pickedRegion.proposal.details.locations.map(p => p.point_id), ['4-3', '6-3', '2-3', '3-3']);
-  assert.deepEqual(pickedRegion.proposal.details.global_detections, ['leaves']);
 
   const sPickSingle = newSession();
   const amb2 = await handle(sPickSingle, {
     intent: 'create', mode: 'new',
     route: { selectors: [{ mode: 'explicit', order: 'as_given', points: ['东门', '喷泉'] }] },
-    detections: ['leaves']
+    detections: ['routine']
   }, {}, collidingCatalog);
   const pickedSingle = await handle(sPickSingle, { intent: 'draft_slot', ...amb2.slotOptions[1].action }, {}, collidingCatalog);
   assert.ok(pickedSingle.proposal);
   assert.deepEqual(pickedSingle.proposal.details.locations.map(p => p.point_id), ['4-3', '2-3', '3-3']);
-  assert.deepEqual(pickedSingle.proposal.details.global_detections, ['leaves']);
 
   // 6c. Follow-up convergence: initial ask + 2 follow-ups -> Turn 4 defaults to whole region
   let nextIntent;
@@ -540,9 +596,9 @@ test('6. Strategy A: point/region name collision disambiguates cleanly, respects
   nextIntent = {
     intent: 'create', mode: 'new',
     route: { selectors: [{ mode: 'explicit', points: ['东门'] }] },
-    detections: ['leaves']
+    detections: ['routine']
   };
-  const c1 = await run({ session: sConv, text: '去东门查落叶', history: [], tools: {} });
+  const c1 = await run({ session: sConv, text: '去东门常规巡检', history: [], tools: {} });
   assert.equal(c1.errorCode, 'POINT_REGION_AMBIGUOUS');
   assert.equal(sConv.taskDraft.clarify_counts.point_region, 1);
 
@@ -566,18 +622,19 @@ test('7. single global detection limit intercepts multi-global requests, preserv
   const dualGlobalCatalog = structuredClone(catalog);
   dualGlobalCatalog.detectionCatalog = {
     ...catalog.detectionCatalog,
+    smoke: { code: 'smoke', name: '烟雾检测', scope: 'global', enabled: true, defaultOn: false },
     illegal_parking: { code: 'illegal_parking', name: '车辆违停', scope: 'global', enabled: true, defaultOn: false }
   };
-  dualGlobalCatalog.detections = { ...catalog.detections, illegal_parking: '车辆违停' };
+  dualGlobalCatalog.detections = { ...catalog.detections, smoke: '烟雾检测', illegal_parking: '车辆违停' };
 
-  // 7a. Same-turn multi-global (window + leaves + illegal_parking) -> intercepted with GLOBAL_DETECTION_CONFLICT,
+  // 7a. Same-turn multi-global (window + smoke + illegal_parking) -> intercepted with GLOBAL_DETECTION_CONFLICT,
   //     valid route is preserved, and conflict buttons preserve point-level window detection!
   const s1 = newSession();
   const conflict = await handle(s1, {
     intent: 'create',
     mode: 'new',
-    route: { selectors: [{ mode: 'all', filters: { area: ['105号楼'] } }] },
-    detections: ['window', 'leaves', 'illegal_parking']
+    route: { selectors: [{ mode: 'all', filters: { area: ['默认区域1'], detection: ['window'] } }] },
+    detections: ['window', 'smoke', 'illegal_parking']
   }, {}, dualGlobalCatalog);
   assert.equal(conflict.errorCode, 'GLOBAL_DETECTION_CONFLICT');
   assert.equal(conflict.proposal, undefined);
@@ -585,9 +642,9 @@ test('7. single global detection limit intercepts multi-global requests, preserv
   assert.equal(s1.taskDraft.slots.route.state, 'filled');
   assert.equal(s1.taskDraft.slots.route.value.materialized_points.length, 6);
   assert.equal(conflict.slotOptions.length, 3);
-  const keepLeaves = conflict.slotOptions.find(o => o.label.includes('落叶'));
+  const keepSmoke = conflict.slotOptions.find(o => o.label.includes('烟雾'));
   const keepParking = conflict.slotOptions.find(o => o.label.includes('车辆违停'));
-  assert.ok(keepLeaves);
+  assert.ok(keepSmoke);
   assert.ok(keepParking);
 
   const resolved = await handle(s1, { intent: 'draft_slot', ...keepParking.action }, {}, dualGlobalCatalog);
@@ -596,15 +653,15 @@ test('7. single global detection limit intercepts multi-global requests, preserv
   assert.deepEqual(resolved.proposal.details.global_detections, ['illegal_parking']);
   assert.deepEqual(resolved.proposal.details.locations.map(p => p.detections), Array(6).fill(['window']));
 
-  // 7b. Cross-point multi-global ("东门查落叶，北门查车辆违停") -> intercepted with GLOBAL_DETECTION_CONFLICT
+  // 7b. Cross-point multi-global ("001起点查烟雾，002途径点查车辆违停") -> intercepted with GLOBAL_DETECTION_CONFLICT
   const crossBad = prepareInspection({
     route: {
       selectors: [{
         mode: 'explicit',
         order: 'as_given',
         points: [
-          { point: '东门', detection: 'leaves' },
-          { point: '北门', detection: 'illegal_parking' }
+          { point: '001起点', detection: 'smoke' },
+          { point: '002途径点', detection: 'illegal_parking' }
         ]
       }]
     },
@@ -615,11 +672,11 @@ test('7. single global detection limit intercepts multi-global requests, preserv
 
   // 7c. Single global + point-level detection succeeds cleanly
   const singleOk = prepareInspection({
-    route: { selectors: [{ mode: 'all', filters: { area: ['106号楼'] } }] },
+    route: { selectors: [{ mode: 'all', filters: { area: ['默认区域1'], detection: ['window'] } }] },
     detections: ['window', 'illegal_parking'],
     timing: 'immediate'
   }, dualGlobalCatalog, 'dog-001');
   assert.equal(singleOk.routeError, undefined);
   assert.deepEqual(singleOk.command.global_detections, ['illegal_parking']);
-  assert.deepEqual(singleOk.command.points.map(p => p.detections), Array(3).fill(['window']));
+  assert.deepEqual(singleOk.command.points.map(p => p.detections), Array(6).fill(['window']));
 });

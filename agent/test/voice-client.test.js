@@ -738,3 +738,164 @@ test('voice client classifies body-streaming timeouts as VOICE_TIMEOUT and rejec
     err => err instanceof VoiceError && err.code === 'VOICE_TIMEOUT' && err.status === 504
   );
 });
+
+test('dashscope adapter handles qwen3-asr-flash (top-level asr_options), qwen3-tts-flash (base64 & aliyuncs URL proxy), SSRF guard, and error codes', async () => {
+  const cfg = parseVoiceConfig({
+    DASHSCOPE_API_KEY: 'sk-dash-secret',
+    VOICE_ASR_MODEL: 'qwen3-asr-flash',
+    VOICE_TTS_MODEL: 'qwen3-tts-flash',
+    VOICE_TTS_VOICE: 'Cherry'
+  });
+  const metrics = createMetrics();
+  const requests = [];
+  let mode = 'asr-ok';
+
+  const client = createVoiceClient(cfg, {
+    metrics,
+    fetch: async (url, init = {}) => {
+      requests.push({ url, init });
+      if (mode === 'asr-ok') {
+        return Response.json({
+          choices: [{ message: { content: '  查看设备状态  ' } }]
+        });
+      }
+      if (mode === 'asr-array-content') {
+        return Response.json({
+          choices: [{ message: { content: [{ type: 'text', text: '巡检' }, { type: 'text', text: '默认路线' }] } }]
+        });
+      }
+      if (mode === 'asr-auth-code') {
+        return Response.json({ code: 'InvalidApiKey', message: 'Invalid API-key provided.' });
+      }
+      if (mode === 'asr-rate-code') {
+        return Response.json({ code: 'Throttling.RateQuota', message: 'Requests rate limit exceeded.' });
+      }
+      if (mode === 'tts-base64') {
+        const wav = createSampleWavBuffer(80);
+        return Response.json({
+          output: { audio: { data: wav.toString('base64'), url: '' } }
+        });
+      }
+      if (mode === 'tts-oss-url') {
+        if (init.method === 'POST') {
+          return Response.json({
+            output: {
+              audio: {
+                data: '',
+                url: 'http://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/demo/out.wav?Expires=999999'
+              }
+            }
+          });
+        }
+        return new Response(createSampleWavBuffer(96), {
+          status: 200,
+          headers: { 'Content-Type': 'audio/wav' }
+        });
+      }
+      if (mode === 'tts-ssrf-loopback') {
+        return Response.json({
+          output: { audio: { data: '', url: 'http://127.0.0.1:8080/internal.wav' } }
+        });
+      }
+      if (mode === 'tts-ssrf-evil') {
+        return Response.json({
+          output: { audio: { data: '', url: 'https://evil.example/a.wav' } }
+        });
+      }
+      return Response.json({});
+    }
+  });
+
+  // 1. ASR request shape & top-level asr_options (no extra_body)
+  const asrRes = await client.transcribe({
+    audioBuffer: createSampleWavBuffer(64),
+    mimeType: 'audio/wav',
+    hotwordPrompt: '设备[测试设备甲]'
+  });
+  assert.equal(asrRes.text, '查看设备状态');
+  assert.equal(asrRes.provider, 'dashscope');
+  assert.equal(asrRes.model, 'qwen3-asr-flash');
+  assert.equal(requests[0].url, 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions');
+  assert.equal(requests[0].init.headers.Authorization, 'Bearer sk-dash-secret');
+  assert.equal(requests[0].init.redirect, 'error');
+  const asrBody = JSON.parse(requests[0].init.body);
+  assert.equal(asrBody.model, 'qwen3-asr-flash');
+  assert.equal(asrBody.stream, false);
+  assert.equal(asrBody.extra_body, undefined);
+  assert.deepEqual(asrBody.asr_options, { language: 'zh', enable_itn: true });
+  assert.equal(asrBody.messages[0].role, 'system');
+  assert.deepEqual(asrBody.messages[0].content, [{ type: 'text', text: '设备[测试设备甲]' }]);
+  assert.equal(asrBody.messages[1].role, 'user');
+  assert.equal(asrBody.messages[1].content[0].type, 'input_audio');
+  assert.ok(asrBody.messages[1].content[0].input_audio.data.startsWith('data:audio/wav;base64,'));
+
+  // 2. ASR array content extraction
+  mode = 'asr-array-content';
+  const asrArr = await client.transcribe({ audioBuffer: createSampleWavBuffer(64) });
+  assert.equal(asrArr.text, '巡检默认路线');
+
+  // 3. DashScope payload auth & throttling error mapping
+  mode = 'asr-auth-code';
+  await assert.rejects(
+    () => client.transcribe({ audioBuffer: createSampleWavBuffer(64) }),
+    err => err instanceof VoiceError && err.code === 'VOICE_UPSTREAM_AUTH' && err.status === 502 && !err.message.includes('sk-dash-secret')
+  );
+  mode = 'asr-rate-code';
+  await assert.rejects(
+    () => client.transcribe({ audioBuffer: createSampleWavBuffer(64) }),
+    err => err instanceof VoiceError && err.code === 'VOICE_UPSTREAM_RATE_LIMIT' && err.status === 429
+  );
+
+  // 4. TTS inline base64 mode & payload shape
+  requests.length = 0;
+  mode = 'tts-base64';
+  const ttsB64 = await client.synthesize({ text: '巡检任务已就绪。' });
+  assert.equal(ttsB64.contentType, 'audio/wav');
+  assert.equal(ttsB64.provider, 'dashscope');
+  assert.equal(ttsB64.model, 'qwen3-tts-flash');
+  assert.equal(ttsB64.audioBuffer.subarray(0, 4).toString('ascii'), 'RIFF');
+  assert.equal(requests[0].url, 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation');
+  const ttsBody = JSON.parse(requests[0].init.body);
+  assert.deepEqual(ttsBody, {
+    model: 'qwen3-tts-flash',
+    input: { text: '巡检任务已就绪。', voice: 'Cherry', language_type: 'Chinese' }
+  });
+
+  // 5. TTS OSS URL proxy download with redirect:'error'
+  requests.length = 0;
+  mode = 'tts-oss-url';
+  const ttsUrl = await client.synthesize({ text: '正在播报。' });
+  assert.equal(ttsUrl.contentType, 'audio/wav');
+  assert.equal(ttsUrl.audioBuffer.subarray(0, 4).toString('ascii'), 'RIFF');
+  assert.equal(ttsUrl.audioBuffer.length, createSampleWavBuffer(96).length);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].init.method, 'GET');
+  assert.equal(requests[1].init.redirect, 'error');
+
+  // 6. TTS SSRF blocks loopback & non-allowlisted external hosts
+  requests.length = 0;
+  mode = 'tts-ssrf-loopback';
+  await assert.rejects(
+    () => client.synthesize({ text: '阻止内网地址' }),
+    err => err instanceof VoiceError && err.code === 'VOICE_UPSTREAM_ERROR' && err.status === 502
+  );
+  assert.equal(requests.length, 1);
+
+  requests.length = 0;
+  mode = 'tts-ssrf-evil';
+  await assert.rejects(
+    () => client.synthesize({ text: '阻止未知外域' }),
+    err => err instanceof VoiceError && err.code === 'VOICE_UPSTREAM_ERROR' && err.status === 502
+  );
+  assert.equal(requests.length, 1);
+
+  // 7. DashScope TTS rejects explicit mp3 override
+  await assert.rejects(
+    () => client.synthesize({ text: '不支持mp3', format: 'mp3' }),
+    err => err instanceof VoiceError && err.code === 'VOICE_INVALID_INPUT' && err.status === 400
+  );
+
+  const snap = metrics.snapshot().voice;
+  assert.equal(snap.asr.byProvider.dashscope, 4);
+  assert.equal(snap.tts.byProvider.dashscope, 4);
+});

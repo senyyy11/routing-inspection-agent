@@ -1,60 +1,60 @@
 const DETECTION_LABELS = Object.freeze({
-  window: '开关窗检测',
+  window: '窗户检测',
   leaves: '落叶检测',
-  fire: '火情检测',
-  illegal_parking: '车辆违停检测'
+  parking: '车位检测',
+  fire: '火情检测'
 });
 
 export const intentSeeds = Object.freeze([
   // --- create (submit_task): 16 colloquial positive examples ---
-  { id: 'create-01', intent: 'create', ruleGroup: 'route', text: '现在去105号楼南侧西瞅一眼，看看窗户关上没。', exampleOutput: '{"intent":"submit_task","mode":"new","timing":"immediate","detections":["window"],"route":{"selectors":[{"mode":"explicit","points":["105号楼南侧西"]}]}}' },
-  { id: 'create-02', intent: 'create', ruleGroup: 'route', text: '106号楼北侧东那边的窗户开着还是关着？让狗现在过去看一下。' },
-  { id: 'create-03', intent: 'create', ruleGroup: 'route', text: '下午三点去105号楼查一下开关窗。' },
-  { id: 'create-04', intent: 'create', ruleGroup: 'route', text: '明早八点去106号楼查一下有没有窗户没关，查两遍。' },
-  { id: 'create-05', intent: 'create', ruleGroup: 'route', text: '马上去1-1号点看窗户有没有敞着，这单优先级调高。' },
-  { id: 'create-06', intent: 'create', ruleGroup: 'route', text: '现在去东门看看，地上落叶多不多。' },
-  { id: 'create-07', intent: 'create', ruleGroup: 'route', text: '让狗马上去北门瞧瞧，看门口是不是堆了不少树叶。' },
-  { id: 'create-08', intent: 'create', ruleGroup: 'route', text: '现在去篮球场和喷泉查一遍落叶。' },
-  { id: 'create-09', intent: 'create', ruleGroup: 'route', text: '帮我去国旗杆看看落叶，这事不急，优先级放低。' },
-  { id: 'create-10', intent: 'create', ruleGroup: 'route', text: '现在去东门转一圈，看看有没有车辆违停。', note: '车辆违停检测当前暂未开放，需识别意图为 create 后在业务校验中拦截' },
-  { id: 'create-11', intent: 'create', ruleGroup: 'route', text: '帮我去北门看下有没有乱停车的违停车辆。' },
-  { id: 'create-12', intent: 'create', ruleGroup: 'route', text: '现在去咖啡厅看看有没有起火或者明火。' },
-  { id: 'create-13', intent: 'create', ruleGroup: 'route', text: '让狗马上到篮球场过道看一下有没有火情，这单优先级设高。' },
-  { id: 'create-14', intent: 'create', ruleGroup: 'route', text: '走默认路线1，查一下开关窗和落叶。' },
-  { id: 'create-15', intent: 'create', ruleGroup: 'route', text: '现在走默认路线2巡检一圈。' },
-  { id: 'create-16', intent: 'create', ruleGroup: 'route', text: '咖啡厅那块现在派狗过去巡一圈。' },
+  { id: 'create-01', intent: 'create', ruleGroup: 'route', text: '现在去巡检点001-窗户瞅一眼，看看窗户关上没。', exampleOutput: '{"intent":"submit_task","mode":"new","timing":"immediate","detections":["window"],"route":{"selectors":[{"mode":"explicit","points":["巡检点001-窗户"]}]}}' },
+  { id: 'create-02', intent: 'create', ruleGroup: 'route', text: '巡检点002-窗户那边的窗户开着还是关着？让狗现在过去看一下。' },
+  { id: 'create-03', intent: 'create', ruleGroup: 'route', text: '下午三点去巡检点004-窗户查一下窗户。' },
+  { id: 'create-04', intent: 'create', ruleGroup: 'route', text: '明早八点去巡检点005-窗户查一下有没有窗户没关，查两遍。' },
+  { id: 'create-05', intent: 'create', ruleGroup: 'route', text: '马上去巡检点006-窗户看窗户有没有敞着，这单优先级调高。' },
+  { id: 'create-06', intent: 'create', ruleGroup: 'route', text: '现在去巡检点001-落叶看看，地上落叶多不多。' },
+  { id: 'create-07', intent: 'create', ruleGroup: 'route', text: '让狗马上去巡检点002-落叶瞧瞧，看地上是不是堆了不少树叶。' },
+  { id: 'create-08', intent: 'create', ruleGroup: 'route', text: '现在去巡检点001-落叶和巡检点002-落叶查一遍落叶。' },
+  { id: 'create-09', intent: 'create', ruleGroup: 'route', text: '帮我去巡检点001-落叶看看枯叶，这事不急，优先级放低。' },
+  { id: 'create-10', intent: 'create', ruleGroup: 'route', text: '现在去巡检点001-车位看下车位占用情况。' },
+  { id: 'create-11', intent: 'create', ruleGroup: 'route', text: '帮我去巡检点002-车位和巡检点003-车位做车位检测。' },
+  { id: 'create-12', intent: 'create', ruleGroup: 'route', text: '现在去001起点看看有没有起火或者明火。' },
+  { id: 'create-13', intent: 'create', ruleGroup: 'route', text: '让狗马上按默认路线巡检一圈，这单优先级设高。' },
+  { id: 'create-14', intent: 'create', ruleGroup: 'route', text: '按默认路线只查窗户，现在出发。' },
+  { id: 'create-15', intent: 'create', ruleGroup: 'route', text: '去默认区域1巡检一圈，顺便查一下车位。' },
+  { id: 'create-16', intent: 'create', ruleGroup: 'route', text: '巡检点003-窗户现在派狗过去巡一圈。' },
 
   // --- create_schedule: 10 colloquial examples ---
-  { id: 'sched-create-01', intent: 'create_schedule', ruleGroup: 'schedule', text: '每天早上八点去105号楼查开关窗。', exampleOutput: '{"intent":"create_schedule","mode":"new","recurrence":{"cron":"0 8 * * *"},"detections":["window"],"route":{"selectors":[{"mode":"all","filters":{"area":["105号楼"]}}]}}' },
-  { id: 'sched-create-02', intent: 'create_schedule', ruleGroup: 'schedule', text: '帮我建一个定时巡检任务，工作日每天下午三点巡检106号楼查开关窗。' },
-  { id: 'sched-create-03', intent: 'create_schedule', ruleGroup: 'schedule', text: '每周一到周五晚上九点自动去东门查火情。' },
-  { id: 'sched-create-04', intent: 'create_schedule', ruleGroup: 'schedule', text: '以后每天中午十二点让狗去喷泉和国旗杆看落叶。' },
-  { id: 'sched-create-05', intent: 'create_schedule', ruleGroup: 'schedule', text: '设一个每日定时计划，早上七点半走默认路线1查开关窗。' },
-  { id: 'sched-create-06', intent: 'create_schedule', ruleGroup: 'schedule', text: '每逢周六周日上午十点去篮球场查落叶。' },
-  { id: 'sched-create-07', intent: 'create_schedule', ruleGroup: 'schedule', text: '从明天开始每天傍晚六点去东门和北门查落叶。' },
-  { id: 'sched-create-08', intent: 'create_schedule', ruleGroup: 'schedule', text: '创建一个定期巡检规则，每晚十点去105号楼南侧西检查窗户。' },
-  { id: 'sched-create-09', intent: 'create_schedule', ruleGroup: 'schedule', text: '安排个长期定时任务，每天上午九点走默认路线2。' },
-  { id: 'sched-create-10', intent: 'create_schedule', ruleGroup: 'schedule', text: '每周三下午四点固定派二号狗去咖啡厅巡检一次。' },
+  { id: 'sched-create-01', intent: 'create_schedule', ruleGroup: 'schedule', text: '每天早上八点去巡检点001-窗户查窗户。', exampleOutput: '{"intent":"create_schedule","mode":"new","recurrence":{"cron":"0 8 * * *"},"detections":["window"],"route":{"selectors":[{"mode":"explicit","points":["巡检点001-窗户"]}]}}' },
+  { id: 'sched-create-02', intent: 'create_schedule', ruleGroup: 'schedule', text: '帮我建一个定时巡检任务，工作日每天下午三点巡检默认区域1查窗户。' },
+  { id: 'sched-create-03', intent: 'create_schedule', ruleGroup: 'schedule', text: '每周一到周五晚上九点自动去001起点查火情。' },
+  { id: 'sched-create-04', intent: 'create_schedule', ruleGroup: 'schedule', text: '以后每天中午十二点让狗去巡检点001-落叶和巡检点002-落叶看落叶。' },
+  { id: 'sched-create-05', intent: 'create_schedule', ruleGroup: 'schedule', text: '设一个每日定时计划，早上七点半走默认路线。' },
+  { id: 'sched-create-06', intent: 'create_schedule', ruleGroup: 'schedule', text: '每逢周六周日上午十点去巡检点001-车位做车位检测。' },
+  { id: 'sched-create-07', intent: 'create_schedule', ruleGroup: 'schedule', text: '从明天开始每天傍晚六点去巡检点001-落叶查落叶。' },
+  { id: 'sched-create-08', intent: 'create_schedule', ruleGroup: 'schedule', text: '创建一个定期巡检规则，每晚十点去巡检点004-窗户检查窗户。' },
+  { id: 'sched-create-09', intent: 'create_schedule', ruleGroup: 'schedule', text: '安排个长期定时任务，每天上午九点按默认路线只查窗户。' },
+  { id: 'sched-create-10', intent: 'create_schedule', ruleGroup: 'schedule', text: '每周三下午四点固定派二号狗去巡检点003-车位巡检一次。' },
 
   // --- update_schedule: 8 colloquial examples ---
   { id: 'sched-update-01', intent: 'update_schedule', ruleGroup: 'schedule', text: '把每天早上的定时巡检时间改成九点半。' },
-  { id: 'sched-update-02', intent: 'update_schedule', ruleGroup: 'schedule', text: '修改一下刚才那个定时任务，顺便加上北门。' },
-  { id: 'sched-update-03', intent: 'update_schedule', ruleGroup: 'schedule', text: '把105号楼每日巡检规则的优先级调成高。' },
+  { id: 'sched-update-02', intent: 'update_schedule', ruleGroup: 'schedule', text: '修改一下刚才那个定时任务，顺便加上巡检点003-车位。' },
+  { id: 'sched-update-03', intent: 'update_schedule', ruleGroup: 'schedule', text: '把默认区域1每日巡检规则的优先级调成高。' },
   { id: 'sched-update-04', intent: 'update_schedule', ruleGroup: 'schedule', text: '暂停每周一到周五的定时巡检计划。' },
-  { id: 'sched-update-05', intent: 'update_schedule', ruleGroup: 'schedule', text: '恢复之前暂停的默认路线1定时巡检。' },
-  { id: 'sched-update-06', intent: 'update_schedule', ruleGroup: 'schedule', text: '删掉每天晚上十点去106号楼的定时规则。' },
+  { id: 'sched-update-05', intent: 'update_schedule', ruleGroup: 'schedule', text: '恢复之前暂停的默认路线定时巡检。' },
+  { id: 'sched-update-06', intent: 'update_schedule', ruleGroup: 'schedule', text: '删掉每天晚上十点去巡检点004-窗户的定时规则。' },
   { id: 'sched-update-07', intent: 'update_schedule', ruleGroup: 'schedule', text: '定时任务的截止日期延后到月底吧。' },
-  { id: 'sched-update-08', intent: 'update_schedule', ruleGroup: 'schedule', text: '调整一下那个周期巡检，把篮球场过道去掉。' },
+  { id: 'sched-update-08', intent: 'update_schedule', ruleGroup: 'schedule', text: '调整一下那个周期巡检，把002途径点去掉。' },
 
   // --- query (including negative & compound counter-examples): 18 examples ---
   { id: 'query-01', intent: 'query', ruleGroup: 'query', text: '这台机器狗现在空着吗？', exampleOutput: '{"intent":"query","queries":[{"subject":"device","ref":{"kind":"none"},"attributes":["status"]}]}' },
   { id: 'query-02', intent: 'query', ruleGroup: 'query', text: '狗现在在充电，还是已经能出去巡了？' },
   { id: 'query-03', intent: 'query', ruleGroup: 'query', text: '一号狗现在电量还有多少？' },
   { id: 'query-04', intent: 'query', ruleGroup: 'query', text: '刚才那单查窗户的，查到哪儿了？' },
-  { id: 'query-05', intent: 'query', ruleGroup: 'query', text: '北门那单查落叶的做完了吗？' },
-  { id: 'query-06', intent: 'query', ruleGroup: 'query', text: '105号楼这趟查开关窗的，有没有报过警？' },
-  { id: 'query-07', intent: 'query', ruleGroup: 'query', text: '帮我翻一下这次去国旗杆巡检的报警记录。' },
-  { id: 'query-08', intent: 'query', ruleGroup: 'query', text: '这趟去东门查落叶，有没有出过告警？' },
+  { id: 'query-05', intent: 'query', ruleGroup: 'query', text: '巡检点001-落叶那单查落叶的做完了吗？' },
+  { id: 'query-06', intent: 'query', ruleGroup: 'query', text: '默认区域1这趟查窗户的，有没有报过警？' },
+  { id: 'query-07', intent: 'query', ruleGroup: 'query', text: '帮我翻一下这次去巡检点001-车位巡检的报警记录。' },
+  { id: 'query-08', intent: 'query', ruleGroup: 'query', text: '这趟去巡检点002-落叶查落叶，有没有出过告警？' },
   { id: 'query-09', intent: 'query', ruleGroup: 'query', text: '把刚才巡检拍的抓拍图片发来看看。' },
   { id: 'query-10', intent: 'query', ruleGroup: 'query', text: '现在配置了哪些巡检点位和默认路线？' },
   { id: 'query-11', intent: 'query', ruleGroup: 'query', text: '看看最近几次定时巡检的运行记录怎么样。' },
@@ -72,9 +72,9 @@ export const intentSeeds = Object.freeze([
   { id: 'cancel-02', intent: 'cancel', ruleGroup: 'query', text: '请取消当前任务。' },
   { id: 'cancel-03', intent: 'cancel', ruleGroup: 'query', text: '把刚才那单巡检停掉吧。' },
   { id: 'cancel-04', intent: 'cancel', ruleGroup: 'query', text: '正在跑的这趟任务不做了，直接撤掉。' },
-  { id: 'cancel-05', intent: 'cancel', ruleGroup: 'query', text: '终止排队中的105号楼开关窗巡检。' },
+  { id: 'cancel-05', intent: 'cancel', ruleGroup: 'query', text: '终止排队中的巡检点001-车位巡检。' },
   { id: 'cancel-06', intent: 'cancel', ruleGroup: 'query', text: '让机器狗停止当前巡检任务。' },
-  { id: 'cancel-07', intent: 'cancel', ruleGroup: 'query', text: '把预约去106号楼的那单取消掉。' },
+  { id: 'cancel-07', intent: 'cancel', ruleGroup: 'query', text: '把预约去巡检点004-窗户的那单取消掉。' },
   { id: 'cancel-08', intent: 'cancel', ruleGroup: 'query', text: '先取消刚才提交的任务，不去巡了。' },
   { id: 'cancel-09', intent: 'cancel', ruleGroup: 'query', text: '帮我把一号狗正在执行的任务取消。' },
 
@@ -91,24 +91,24 @@ export const intentSeeds = Object.freeze([
 
 const DETECTION_SYNONYMS = Object.freeze({
   window: Object.freeze({
-    name: '开关窗',
-    synonyms: ['开关窗', '窗户', '窗子', '关窗', '开窗', '窗户关了没', '窗户有没有敞着', '窗关严了没'],
-    terms: ['开关窗', '窗户', '关窗', '开窗', 'window']
+    name: '窗户检测',
+    synonyms: ['窗户检测', '开关窗', '窗户', '窗子', '关窗', '开窗', '窗户关了没', '窗户有没有敞着', '窗关严了没'],
+    terms: ['窗户检测', '开关窗', '窗户', '关窗', '开窗', 'window']
   }),
   leaves: Object.freeze({
-    name: '落叶',
-    synonyms: ['落叶', '树叶', '叶子', '枯叶', '地上落叶', '堆了不少树叶', '掉叶子'],
-    terms: ['落叶', '树叶', '叶子', 'leaves']
+    name: '落叶检测',
+    synonyms: ['落叶检测', '落叶', '枯叶', '枯叶检测', '树叶', '叶子', '地上落叶', '堆了不少树叶', '掉叶子'],
+    terms: ['落叶检测', '落叶', '枯叶', '树叶', '叶子', 'leaves']
+  }),
+  parking: Object.freeze({
+    name: '车位检测',
+    synonyms: ['车位检测', '车位', '停车位', '空车位', '车位占用', '车位停满没'],
+    terms: ['车位检测', '车位', '停车位', 'parking']
   }),
   fire: Object.freeze({
-    name: '火情',
-    synonyms: ['火情', '起火', '明火', '火苗', '着火', '火灾', '失火', '火源', '有没有起火的迹象'],
-    terms: ['火情', '起火', '明火', '火苗', '着火', 'fire']
-  }),
-  illegal_parking: Object.freeze({
-    name: '车辆违停',
-    synonyms: ['车辆违停', '违停', '乱停车', '违规停车', '违章停车', '禁停区停车', '禁停区有没有车乱停'],
-    terms: ['车辆违停', '违停', '乱停车', '违规停车', 'illegal_parking']
+    name: '火情检测',
+    synonyms: ['火情检测', '火情', '起火', '明火', '火苗', '着火', '火灾', '失火', '火源', '有没有起火的迹象'],
+    terms: ['火情检测', '火情', '起火', '明火', '火苗', '着火', 'fire']
   })
 });
 

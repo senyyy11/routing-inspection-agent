@@ -888,3 +888,50 @@ test('existing /api/chats 12KB limit (413) and explicit 15s readBody timeout (40
     await conv.drain();
   }
 });
+
+test('TTS LRU cache serves repeated short texts without upstream calls and emits X-TTS-Playback-Rate header for DashScope', async () => {
+  const cfg = parseVoiceConfig({
+    VOICE_PROVIDER: 'dashscope',
+    VOICE_API_KEY: 'sk-test-dashscope',
+    VOICE_TTS_MODEL: 'qwen-tts',
+    VOICE_TTS_VOICE: 'Cherry',
+    VOICE_TTS_SPEED: '1.25'
+  });
+  assert.equal(cfg.tts.speed, 1.25);
+
+  let upstreamCalls = 0;
+  const mockWav = createValidWavBuffer(128);
+  const voiceClient = createVoiceClient(cfg, {
+    fetch: async () => {
+      upstreamCalls += 1;
+      return Response.json({ output: { audio: { data: mockWav.toString('base64') } } });
+    }
+  });
+  const voice = createVoiceService({
+    config: cfg,
+    voiceClient,
+    loadCatalog: async () => createDynamicCatalog()
+  });
+  const srv = await startServer({ voice });
+  try {
+    const r1 = await srv.fetch('/api/voice/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: '已生成巡检确认卡，请核对后说出确认下发或取消本次下发。' })
+    });
+    assert.equal(r1.status, 200);
+    assert.equal(r1.headers.get('x-tts-playback-rate'), '1.25');
+    assert.equal(upstreamCalls, 1);
+
+    const r2 = await srv.fetch('/api/voice/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: '已生成巡检确认卡，请核对后说出确认下发或取消本次下发。' })
+    });
+    assert.equal(r2.status, 200);
+    assert.equal(r2.headers.get('x-tts-playback-rate'), '1.25');
+    assert.equal(upstreamCalls, 1, 'second identical short TTS request must hit LRU cache');
+  } finally {
+    await srv.close();
+  }
+});

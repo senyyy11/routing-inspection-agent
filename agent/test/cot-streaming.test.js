@@ -196,9 +196,9 @@ test('assembleLoopSystemPrompt integrates dynamic business rules & 3 core princi
   const assembled = assembleLoopSystemPrompt({
     semanticContext: {
       intents: [{ intent: 'create', score: 0.85 }],
-      fewShots: [{ text: '去105号楼南侧西查开关窗', intent: 'create', exampleOutput: { intent: 'submit_task', mode: 'new' } }],
-      points: [{ point_id: '1-1', name: '105号楼南侧西', region: '105号楼', aliases: ['105南侧西'], score: 0.8 }],
-      detections: [{ code: 'window', label: '开关窗', score: 0.82 }]
+      fewShots: [{ text: '去巡检点001-窗户查窗户', intent: 'create', exampleOutput: { intent: 'submit_task', mode: 'new' } }],
+      points: [{ point_id: 'pt-window-001', name: '巡检点001-窗户', region: '默认区域1', aliases: ['1号窗户'], score: 0.8 }],
+      detections: [{ code: 'window', label: '窗户检测', score: 0.82 }]
     },
     hasMemory: true,
     availableTools: [{ name: 'list_points', permission: 'read', description: '列出可用点位' }]
@@ -240,10 +240,10 @@ test('assembleLoopSystemPrompt integrates dynamic business rules & 3 core princi
       choices: [{
         message: {
           content: JSON.stringify({
-            thought: '改用语义锚定的105号楼南侧西',
+            thought: '改用语义锚定的巡检点001-窗户',
             intent: 'submit_task',
             mode: 'new',
-            route: { selectors: [{ mode: 'explicit', points: ['105号楼南侧西'] }] },
+            route: { selectors: [{ mode: 'explicit', points: ['巡检点001-窗户'] }] },
             detections: ['window'],
             execute_at: 'immediate'
           })
@@ -259,14 +259,14 @@ test('assembleLoopSystemPrompt integrates dynamic business rules & 3 core princi
   );
   const traces = [];
   const res = await planner({
-    text: '去105号楼西南角查开关窗',
+    text: '去1号窗户查窗户',
     session: { id: 'retry-loop', deviceId: 'dog-001', phase: 'draft', draft: {} },
     catalog,
-    regions: ['105号楼', '106号楼', '咖啡厅', '篮球场', '喷泉', '东门', '北门'],
+    regions: ['默认区域1'],
     semanticContext: {
       intents: [{ intent: 'create', score: 0.8 }],
-      fewShots: [{ text: '去105号楼南侧西查开关窗', intent: 'create', exampleOutput: { intent: 'submit_task', mode: 'new' } }],
-      anchorTerms: ['105号楼南侧西', '105南侧西']
+      fewShots: [{ text: '去巡检点001-窗户查窗户', intent: 'create', exampleOutput: { intent: 'submit_task', mode: 'new' } }],
+      anchorTerms: ['巡检点001-窗户', '1号窗户']
     },
     trace: (event, detail) => traces.push({ event, detail })
   });
@@ -275,7 +275,7 @@ test('assembleLoopSystemPrompt integrates dynamic business rules & 3 core princi
   assert.equal(res.parsed.intent, 'create');
   assert.equal(capturedBodies.length, 2);
   assert.match(capturedBodies[1].messages.at(-1).content, /MODEL_LOCATION_MENTION/);
-  assert.match(capturedBodies[1].messages.at(-1).content, /去105号楼南侧西查开关窗/);
+  assert.match(capturedBodies[1].messages.at(-1).content, /去巡检点001-窗户查窗户/);
   assert.ok(traces.some(t => t.event === 'model_retry'));
   assert.equal(metrics.snapshot().model.retries, 1);
 });
@@ -297,10 +297,10 @@ test('Scenario 3: simple direct order converges in 1 LLM call via unified loop w
         choices: [{
           message: {
             content: JSON.stringify({
-              thought: '用户明确要去咖啡店查落叶，Step 1 直接生成单次巡检提议。',
+              thought: '用户明确要去1号落叶查落叶，Step 1 直接生成单次巡检提议。',
               intent: 'submit_task',
               mode: 'new',
-              route: { selectors: [{ mode: 'explicit', points: ['咖啡店'] }] },
+              route: { selectors: [{ mode: 'explicit', points: ['1号落叶'] }] },
               detections: ['leaves'],
               execute_at: 'immediate'
             })
@@ -326,12 +326,12 @@ test('Scenario 3: simple direct order converges in 1 LLM call via unified loop w
     });
 
     const chat = await service.create('dog-001');
-    const turn = await service.send(chat.id, { text: '现在去咖啡店查落叶' });
+    const turn = await service.send(chat.id, { text: '现在去1号落叶查落叶' });
     await service.drain();
 
     assert.equal(modelCalls, 1, 'direct order must perform exactly 1 model call');
     assert.equal(turn.reply.card?.kind, 'submit');
-    assert.ok(turn.reply.card.details.locations.some(loc => loc.name === '咖啡厅'));
+    assert.ok(turn.reply.card.details.locations.some(loc => loc.name === '巡检点001-落叶'));
     assert.ok(Array.isArray(turn.reply.thinkingSteps) && turn.reply.thinkingSteps.length >= 1);
     assert.equal(turn.reply.thinkingSteps[0].kind, 'plan');
 
@@ -448,16 +448,16 @@ test('Scenario 1: multi-question + unrecorded capability inquiry dynamically ind
 
       // Tool observation must dynamically provide points, detections, and honest capabilityNote
       assert.ok(step2Observation?.ok, `${tc.label}: list_points observation must succeed`);
-      assert.equal(step2Observation.data.count, 14);
-      assert.equal(step2Observation.data.detections.length, 3);
+      assert.equal(step2Observation.data.count, 15);
+      assert.equal(step2Observation.data.detections.length, 4);
       assert.ok(typeof step2Observation.data.capabilityNote === 'string' && step2Observation.data.capabilityNote.includes('火情检测'));
 
-      // Final reply must NOT create a task card and must NOT trigger false-positive factFallback on "14" or "3"
+      // Final reply must NOT create a task card and must NOT trigger false-positive factFallback on "15" or "4"
       assert.equal(turn.reply.card, undefined);
-      assert.match(turn.reply.text, /咖啡厅/);
-      assert.match(turn.reply.text, /开关窗/);
-      assert.match(turn.reply.text, /14 个可巡检点位/);
-      assert.match(turn.reply.text, /3 种/);
+      assert.match(turn.reply.text, /巡检点001-窗户/);
+      assert.match(turn.reply.text, /窗户检测/);
+      assert.match(turn.reply.text, /15 个可巡检点位/);
+      assert.match(turn.reply.text, /4 种/);
       assert.ok(turn.reply.text.includes(tc.askedFeature), `${tc.label}: must directly address ${tc.askedFeature}`);
       assert.match(turn.reply.text, /当前平台暂无完整的设备能力清单.*尚未确认/);
       assert.equal(turn.reply.thinkingSteps.some(s => s.title.includes('事实核验回退')), false);
@@ -475,7 +475,7 @@ test('Scenario 1: multi-question + unrecorded capability inquiry dynamically ind
 });
 
 test('Scenario 2: conditional device-check + patrol enters unified loop in both lexical-degraded and vector-hybrid modes, finalizing when busy and generating confirmation card when idle', async () => {
-  const userText = '先看一下二号狗的状态，如果二号狗不在任务中，让二号狗现在去篮球场和喷泉查落叶';
+  const userText = '先看一下二号狗的状态，如果二号狗不在任务中，让二号狗现在去巡检点001-落叶和巡检点002-落叶查落叶';
   const modes = [
     { name: 'lexical_degraded', vectorMode: false },
     { name: 'vector_hybrid', vectorMode: true }
@@ -530,7 +530,7 @@ test('Scenario 2: conditional device-check + patrol enters unified loop in both 
                   content: JSON.stringify({
                     thought: '二号狗当前正在执行任务，不满足“不在任务中”的前置条件，不创建草稿并自然说明。',
                     action: 'finalize',
-                    answer: '二号狗当前正在执行任务（105号楼例行巡检，进度 60%，电量 78%），不满足“不在任务中”的条件，因此暂未创建篮球场和喷泉巡检任务草稿。你可以等待当前任务完成、改为由一号狗执行，或明确说明要排期/取消当前任务。'
+                    answer: '二号狗当前正在执行任务（默认区域1例行巡检，进度 60%，电量 78%），不满足“不在任务中”的条件，因此暂未创建巡检点001-落叶和巡检点002-落叶巡检任务草稿。你可以等待当前任务完成、改为由一号狗执行，或明确说明要排期/取消当前任务。'
                   })
                 }
               }]
@@ -546,7 +546,7 @@ test('Scenario 2: conditional device-check + patrol enters unified loop in both 
                   intent: 'submit_task',
                   mode: 'new',
                   target_device: { name: '二号狗' },
-                  route: { selectors: [{ mode: 'all', filters: { area: ['篮球场', '喷泉'] } }] },
+                  route: { selectors: [{ mode: 'explicit', order: 'as_given', points: ['巡检点001-落叶', '巡检点002-落叶'] }] },
                   detections: ['leaves'],
                   execute_at: 'immediate'
                 })
@@ -564,7 +564,7 @@ test('Scenario 2: conditional device-check + patrol enters unified loop in both 
               return {
                 state: 'busy',
                 battery: 78,
-                current_task: { device_task_id: 'gw-202', name: '105号楼例行巡检', priority: 'normal', status: 'running', progress: 60 },
+                current_task: { device_task_id: 'gw-202', name: '默认区域1例行巡检', priority: 'normal', status: 'running', progress: 60 },
                 pending_tasks: []
               };
             }
@@ -607,7 +607,7 @@ test('Scenario 2: conditional device-check + patrol enters unified loop in both 
           assert.equal(turn.reply.card?.kind, 'submit', `${mode.name}/idle: must generate Harness submit confirmation card`);
           assert.equal(turn.reply.card.deviceId, 'dog-002');
           const locNames = turn.reply.card.details.locations.map(l => l.name);
-          assert.deepEqual(locNames, ['咖啡厅', '篮球场过道', '国旗杆']);
+          assert.deepEqual(locNames, ['巡检点001-落叶', '巡检点002-落叶']);
           assert.ok(turn.reply.thinkingSteps.some(s => s.kind === 'tool' && s.title.includes('query_device_snapshot')));
         }
       } finally {

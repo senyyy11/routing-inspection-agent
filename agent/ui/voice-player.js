@@ -218,6 +218,29 @@ export function splitSpeechSentences(
   return { sentences, remainder: remaining };
 }
 
+const GENERIC_CARD_LEADIN_RE = /^请核对(?:巡检任务|并确认定时规则|要取消的任务)[。！!]?$/u;
+const DEFAULT_SINGLE_SHOT_MAX_CHARS = 120;
+const DEFAULT_PREFETCH_AHEAD = 2;
+
+export function buildNonStreamingSpeechUnits(text, card, { singleShotMaxChars = DEFAULT_SINGLE_SHOT_MAX_CHARS } = {}) {
+  const sanitized = sanitizeForSpeech(text ?? '');
+  const cardPrompt = buildCardSpeechPrompt(card);
+  let combined = '';
+  if (cardPrompt && sanitized && GENERIC_CARD_LEADIN_RE.test(sanitized)) {
+    combined = cardPrompt;
+  } else if (sanitized && cardPrompt) {
+    const sep = /[。！？；.!?;]$/.test(sanitized) ? '' : '。';
+    combined = `${sanitized}${sep}${cardPrompt}`;
+  } else {
+    combined = sanitized || cardPrompt;
+  }
+  if (!combined) return [];
+  if (combined.length <= singleShotMaxChars) {
+    return [combined];
+  }
+  return splitSpeechSentences(combined, { flush: true, minChars: 24, softMaxChars: 90, hardMaxChars: 120 }).sentences;
+}
+
 async function defaultFetchAudio(text, signal) {
   const response = await fetch('/api/voice/tts', {
     method: 'POST',
@@ -228,7 +251,10 @@ async function defaultFetchAudio(text, signal) {
   if (!response.ok) {
     throw new Error('语音合成失败。');
   }
-  return response.blob();
+  const rawRate = Number(response.headers?.get?.('x-tts-playback-rate'));
+  const playbackRate = Number.isFinite(rawRate) && rawRate >= 0.5 && rawRate <= 2 ? rawRate : 1;
+  const blob = await response.blob();
+  return playbackRate !== 1 ? { blob, playbackRate } : blob;
 }
 
 export function createVoicePlayer({
@@ -236,7 +262,9 @@ export function createVoicePlayer({
   createAudio,
   createObjectURL,
   revokeObjectURL,
-  onStateChange
+  onStateChange,
+  singleShotMaxChars = DEFAULT_SINGLE_SHOT_MAX_CHARS,
+  prefetchAhead = DEFAULT_PREFETCH_AHEAD
 } = {}) {
   let enabled = true;
   let generation = 0;
@@ -297,8 +325,14 @@ export function createVoicePlayer({
     return item.promise;
   }
 
-  async function playBlob(blob, gen) {
+  async function playBlob(payload, gen) {
     if (gen !== generation) return;
+    const isWrapped = Boolean(payload && typeof payload === 'object' && Object.hasOwn(payload, 'blob'));
+    const blob = isWrapped ? payload.blob : payload;
+    const playbackRate = isWrapped && Number.isFinite(payload.playbackRate) && payload.playbackRate >= 0.5 && payload.playbackRate <= 2
+      ? payload.playbackRate
+      : 1;
+    if (!blob) return;
     let urlEntry = null;
     try {
       const objectUrl = createUrl(blob);
@@ -307,6 +341,12 @@ export function createVoicePlayer({
       currentObjectUrlEntry = urlEntry;
       const audio = makeAudio(objectUrl);
       if (!audio || gen !== generation) return;
+      if (playbackRate !== 1) {
+        try {
+          audio.playbackRate = playbackRate;
+          audio.preservesPitch = true;
+        } catch {}
+      }
       currentAudio = audio;
 
       await new Promise(resolve => {
@@ -365,7 +405,6 @@ export function createVoicePlayer({
     try {
       while (gen === generation && queue.length > 0) {
         const current = queue.shift();
-        const next = queue[0] ?? null;
 
         if (!speaking || speakingMessageId !== current.messageId) {
           speaking = true;
@@ -374,7 +413,10 @@ export function createVoicePlayer({
         }
 
         const currentPromise = startPrefetch(current, gen);
-        if (next) void startPrefetch(next, gen);
+        const ahead = Number.isInteger(prefetchAhead) && prefetchAhead > 0 ? prefetchAhead : 1;
+        for (let i = 0; i < Math.min(ahead, queue.length); i++) {
+          void startPrefetch(queue[i], gen);
+        }
 
         const blob = await currentPromise;
         if (gen !== generation || current.aborted) break;
@@ -528,21 +570,21 @@ export function createVoicePlayer({
 
     const currentTurn = matchesActiveTurn ? activeTurn : null;
     const msgId = messageKey ?? currentTurn?.messageKey ?? null;
-    if (currentTurn?.streamedAnyText) {
+    if (currentTurn?.streamedAnyText && (reply?.factFallback || reply?.replacedStreamText)) {
+      stop();
+      const units = buildNonStreamingSpeechUnits(reply?.text ?? '', reply?.card, { singleShotMaxChars });
+      enqueueSentences(units, msgId);
+    } else if (currentTurn?.streamedAnyText) {
       const drained = scanCodeFences(currentTurn.rawBuffer).stripped;
       const { sentences } = splitSpeechSentences(drained, { flush: true });
       enqueueSentences(sentences, msgId);
-    } else {
-      const sanitizedFull = sanitizeForSpeech(reply?.text ?? '');
-      if (sanitizedFull) {
-        const { sentences } = splitSpeechSentences(sanitizedFull, { flush: true });
-        enqueueSentences(sentences, msgId);
+      const cardPrompt = buildCardSpeechPrompt(reply?.card);
+      if (cardPrompt) {
+        enqueueSentences([cardPrompt], msgId);
       }
-    }
-
-    const cardPrompt = buildCardSpeechPrompt(reply?.card);
-    if (cardPrompt) {
-      enqueueSentences([cardPrompt], msgId);
+    } else {
+      const units = buildNonStreamingSpeechUnits(reply?.text ?? '', reply?.card, { singleShotMaxChars });
+      enqueueSentences(units, msgId);
     }
     activeTurn = null;
   }
@@ -551,11 +593,8 @@ export function createVoicePlayer({
     stop();
     if (!message || typeof message !== 'object') return;
     const msgId = message.id ?? message.clientKey ?? null;
-    const sanitized = sanitizeForSpeech(message.text ?? '');
-    const sentences = sanitized ? splitSpeechSentences(sanitized, { flush: true }).sentences : [];
-    const cardPrompt = buildCardSpeechPrompt(message.card);
-    if (cardPrompt) sentences.push(cardPrompt);
-    enqueueSentences(sentences, msgId);
+    const units = buildNonStreamingSpeechUnits(message.text ?? '', message.card, { singleShotMaxChars });
+    enqueueSentences(units, msgId);
   }
 
   return {

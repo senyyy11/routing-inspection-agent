@@ -23,6 +23,7 @@ import { resolveLocation } from './semantic/location-resolver.js';
 import { createToolRegistry, sanitizeThinkingText } from './tools/registry.js';
 import { registerBuiltinTools } from './tools/builtin.js';
 import { runAgentLoop } from './loop.js';
+import { recordOffTopicTurn, restoreLatestArchivedDraft, selectArchivedDraftsForContext } from './memory/working-state.js';
 
 function collectPointMentions(intent) {
   if (!intent || typeof intent !== 'object') return [];
@@ -66,7 +67,7 @@ export function createAgent(defaultCatalog, interpret, schedules, {
   })() : null);
 
   return async ({ session, text, history, tools, input, messageId, recall, deviceContext, uiScopeArea, trace,
-    queryFocus, setQueryFocus, catalog = defaultCatalog, chatSummary, taskMemories, recalledChunks, memoryStore,
+    queryFocus, setQueryFocus, catalog = defaultCatalog, chatSummary, taskMemories, recalledChunks, archivedDrafts, memoryStore,
     onThinkingStep, onThinkingDelta, onAnswerDelta, signal }) => {
     tools = { ...tools, queryFocus, trace };
     let originalText = input?.intent === 'reinterpret' ? input.originalText : text;
@@ -157,6 +158,12 @@ export function createAgent(defaultCatalog, interpret, schedules, {
       input = input.intent === 'draft_slot' ? { intent: 'create_schedule', mode: 'update', [input.slot]: input.value }
         : { ...input, intent: 'create_schedule', mode: 'update' };
     }
+    if (input?.intent === 'review' && !session.taskDraft && !Object.keys(session.draft ?? {}).length && session.archivedDrafts?.length) {
+      const restored = restoreLatestArchivedDraft(session);
+      if (restored && session.taskDraft?.kind === 'schedule' && session.scheduleDraft) {
+        return proposeSchedule(session, session.scheduleDraft, schedules);
+      }
+    }
     if (input && !['reinterpret', 'create_schedule', 'update_schedule'].includes(input.intent)) {
       trace?.('intent_route', { intent: input.intent, source: 'structured_action' });
       return complete(await (dispatchQuery(input, true) ?? handle(session, input, tools, catalog, messageId, uiScopeArea)));
@@ -235,9 +242,13 @@ export function createAgent(defaultCatalog, interpret, schedules, {
         }
       }));
     };
+    const effectiveArchivedDrafts = Array.isArray(archivedDrafts)
+      ? archivedDrafts
+      : selectArchivedDraftsForContext(session, { text: originalText });
     const request = { session: { ...session, draft: migrateRoute(session.draft ?? {}) }, text: originalText, history, deviceContext, uiScopeArea, signal,
       forced_intent: input?.forced_intent, forced_mode: input?.forced_mode, draftPointLabels, semanticContext,
       chatSummary, taskMemories, recalledMemory: recalledChunks,
+      ...(effectiveArchivedDrafts.length ? { archivedDrafts: effectiveArchivedDrafts } : {}),
       queryFocus: catalog.devices.find(device => device.id === queryFocus)?.name,
       trace,
       regions: [...new Set(catalog.points.flatMap(point => (
@@ -296,7 +307,12 @@ export function createAgent(defaultCatalog, interpret, schedules, {
 
     // Unified Agent Loop: all free-text turns enter runAgentLoop when loopPlanner is configured.
     // Structured UI actions and stop phrases already short-circuited deterministically above.
-    const memoryBundle = { chatSummary, taskMemories, recalledChunks };
+    const memoryBundle = {
+      chatSummary,
+      taskMemories,
+      recalledChunks,
+      ...(effectiveArchivedDrafts.length ? { archivedDrafts: effectiveArchivedDrafts } : {})
+    };
     const isFreeTextTurn = !['create_schedule', 'update_schedule'].includes(input?.intent);
     const canUseUnifiedLoop = Boolean(
       loopPlanner
@@ -411,6 +427,7 @@ export function createAgent(defaultCatalog, interpret, schedules, {
             text: finalText,
             readonly: true,
             streamed: Boolean(loopRes.streamed),
+            ...(loopRes.factFallback && { factFallback: true }),
             ...(loopSteps.length && { thinkingSteps: loopSteps })
           };
         }
@@ -466,10 +483,42 @@ export function createAgent(defaultCatalog, interpret, schedules, {
     let { input: intent, model, reply } = parsed;
     await preloadSemanticPoints(intent);
     trace?.('intent_route', { intent: intent.intent, about: intent.about, source: 'model' });
+    if (intent.intent === 'confirm_card') {
+      const pending = session.pending;
+      const now = Date.now();
+      if (!pending || pending.state !== 'proposed') {
+        return attachThinking({ text: '当前没有待确认的操作卡片，请说明需要执行的任务。', readonly: true, ...(model && { model }) });
+      }
+      if (!Number.isFinite(pending.expiresAt) || pending.expiresAt <= now) {
+        return attachThinking({ text: '这张确认卡片已过期，请重新核对任务后再确认。', readonly: true, ...(model && { model }) });
+      }
+      if (intent.card_id && intent.card_id !== pending.id) {
+        return attachThinking({ text: '当前确认卡片已更新，请核对最新卡片后再确认。', readonly: true, ...(model && { model }) });
+      }
+      return attachThinking({
+        cardDecision: {
+          cardId: pending.id,
+          choice: intent.choice,
+          draftId: pending.draftId ?? null,
+          draftVersion: pending.draftVersion ?? 0
+        },
+        ...(model && { model })
+      });
+    }
     if (intent.intent === 'unknown') return attachThinking(neutral(parsed.fallback_reason ?? 'model_unknown'));
     if (intent.intent === 'chat') {
       if (/底层模型|模型版本|(?:我是|我使用).{0,35}模型|(?:underlying|model version)|\bI (?:am|use)\b.{0,40}\bmodel\b/iu.test(reply ?? '')) {
         trace?.('chat_self_description', { warning: '模型信息应从查询注册表读取' });
+      }
+      if (intent.digression === true && (session.taskDraft || session.scheduleDraft || Object.keys(session.draft ?? {}).length)) {
+        const transition = recordOffTopicTurn(session, catalog);
+        trace?.('working_state_digression', { state: transition.state, demoted: transition.demoted });
+        return attachThinking({
+          text: reply || '你好，请告诉我需要什么帮助。',
+          kind: 'chat',
+          readonly: false,
+          ...(model && { model })
+        });
       }
       if (session.taskDraft?.pending_change || session.taskDraft?.status === 'collecting') {
         if (session.taskDraft.pending_change) {

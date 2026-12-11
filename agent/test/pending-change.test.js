@@ -4,10 +4,13 @@ import { catalog } from '../backend/catalog.js';
 import { createAgent } from '../agent/pipeline.js';
 import { createInterpreter } from '../llm/chat-client.js';
 
-const route = { selectors: [{ mode: 'all', filters: { area: ['篮球场', '喷泉', '东门', '北门'] } }] };
+const route = { selectors: [
+  { mode: 'all', filters: { area: ['默认区域1'], detection: ['leaves'] } },
+  { mode: 'all', filters: { area: ['默认区域1'], detection: ['parking'] } }
+] };
 const create = { intent: 'create', mode: 'new', target_device: { name: '一号狗' }, route, detections: ['leaves'] };
 const change = slot => ({ intent: 'create', mode: 'update', change_request: { slot } });
-const ids = ['1-3', '2-3', '3-3', '4-3', '5-3'];
+const ids = ['pt-leaves-001', 'pt-leaves-002', 'pt-parking-001', 'pt-parking-002', 'pt-parking-003'];
 
 async function setup() {
   const session = { id: crypto.randomUUID(), deviceId: 'dog-002', phase: 'draft', draft: {} };
@@ -36,7 +39,7 @@ test('pending route change preserves route, version and confirmation and clears 
   const f = await setup();
   const before = structuredClone(f.session);
   const reply = await f.send(change('route'));
-  assert.match(reply.text, /当前路线：咖啡厅 → 篮球场过道 → 国旗杆 → 东门 → 北门.*要怎么调整/);
+  assert.match(reply.text, /当前路线：巡检点001-落叶 → 巡检点002-落叶 → 巡检点001-车位 → 巡检点002-车位 → 巡检点003-车位.*要怎么调整/);
   assert.doesNotMatch(reply.text, /查询信息|draft|point_id/);
   assert.equal(reply.proposal, undefined);
   assert.equal(f.session.taskDraft.version, before.taskDraft.version);
@@ -44,8 +47,8 @@ test('pending route change preserves route, version and confirmation and clears 
   assert.deepEqual(f.session.pending, before.pending);
   assert.equal(f.session.taskDraft.pending_change.slot, 'route');
   const edited = await f.send({ intent: 'create', mode: 'update',
-    route_edit: [{ op: 'move', points: ['东门', '国旗杆', '咖啡厅'], where: 'front' }] });
-  assert.deepEqual(edited.proposal.routeSnapshot.resolved_points, ['4-3', '3-3', '1-3', '2-3', '5-3']);
+    route_edit: [{ op: 'move', points: ['巡检点002-车位', '巡检点001-车位', '巡检点001-落叶'], where: 'front' }] });
+  assert.deepEqual(edited.proposal.routeSnapshot.resolved_points, ['pt-parking-002', 'pt-parking-001', 'pt-leaves-001', 'pt-leaves-002', 'pt-parking-003']);
   assert.equal(f.session.taskDraft.pending_change, undefined);
   assert.equal(f.session.taskDraft.version, before.taskDraft.version + 1);
 });
@@ -82,7 +85,7 @@ test('pending change survives unrelated inputs and other slot writes', async () 
   await f.send();
   assert.equal(f.session.taskDraft.pending_change.slot, 'route');
   await f.send({ intent: 'create', mode: 'update', route: {
-    selectors: [{ mode: 'all', filters: { area: ['东门'], detection: ['window'] } }]
+    selectors: [{ mode: 'all', filters: { area: ['不存在区域'], detection: ['window'] } }]
   } });
   assert.equal(f.session.taskDraft.pending_change.slot, 'route');
   await f.send({ intent: 'create', mode: 'update', target_device: { name: '二号狗' } });
@@ -97,7 +100,7 @@ test('equal values and empty updates keep confirmation identity and version', as
   for (const input of [
     { intent: 'create', mode: 'update', route },
     { intent: 'create', mode: 'update', route: { selectors: [{ mode: 'explicit', order: 'as_given',
-      points: ['咖啡厅', '篮球场过道', '国旗杆', '东门', '北门'] }] } },
+      points: ['巡检点001-落叶', '巡检点002-落叶', '巡检点001-车位', '巡检点002-车位', '巡检点003-车位'] }] } },
     { intent: 'create', mode: 'update', execute_at: 'immediate' },
     { intent: 'create', mode: 'update', priority: 'normal' },
     { intent: 'create', mode: 'update', target_device: { name: '一号狗' } }
@@ -148,7 +151,7 @@ test('change request schema retries conflicts once and reports a typed failure r
   t.mock.method(globalThis, 'fetch', async () => {
     count++;
     return Response.json({ choices: [{ message: { content: JSON.stringify({ intent: 'submit_task', mode: 'update',
-      change_request: { slot: 'route' }, route_edit: [{ op: 'move', points: ['东门'], where: 'front' }] }) } }] });
+      change_request: { slot: 'route' }, route_edit: [{ op: 'move', points: ['巡检点001-落叶'], where: 'front' }] }) } }] });
   });
   const interpret = createInterpreter(catalog, { MODEL_BASE_URL: 'https://mock.invalid', MODEL_NAME: 'mock' });
   const reply = await interpret({ session: { draft: {} }, text: '调整路线', history: [] });

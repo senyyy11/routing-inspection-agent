@@ -127,7 +127,7 @@ test('60-turn conversation resolves turn-2 second point and turn-3 earliest task
       summarizeCalls++;
       const highlights = [];
       for (const msg of delta) {
-        if (/转角咖啡|东门|广场|gw-task-001|gw-task-002|第二个点|确认/u.test(msg.text)) {
+        if (/巡检点001-窗户|巡检点001-落叶|巡检点001-车位|gw-task-001|gw-task-002|第二个点|确认/u.test(msg.text)) {
           highlights.push(`${msg.role === 'user' ? '用户' : '助手'}:${msg.text.slice(0, 60)}`);
         }
       }
@@ -152,14 +152,14 @@ test('60-turn conversation resolves turn-2 second point and turn-3 earliest task
     if (userText.includes('确认点位顺序')) {
       return Response.json({
         model: 'mock-llm',
-        choices: [{ message: { content: JSON.stringify({ intent: 'chat', reply: '已记录你的点位顺序：第 1 个点转角咖啡，第 2 个点东门，第 3 个点广场。' }) } }]
+        choices: [{ message: { content: JSON.stringify({ intent: 'chat', reply: '已记录你的点位顺序：第 1 个点巡检点001-窗户，第 2 个点巡检点001-落叶，第 3 个点巡检点001-车位。' }) } }]
       });
     }
     if (userText.includes('再去第二个点查落叶')) {
-      // Model uses L2 chatSummary / L3 recalledMemory to resolve "第二个点" -> "东门"
-      const hasEastGateContext = (ctx.chatSummary ?? '').includes('东门')
-        || (ctx.recalledMemory ?? []).some(chunk => chunk.text.includes('东门'));
-      assert.equal(hasEastGateContext, true, 'LLM context at turn 59 must carry turn-2 point "东门" in L2 summary or L3 recall');
+      // Model uses L2 chatSummary / L3 recalledMemory to resolve "第二个点" -> "巡检点001-落叶"
+      const hasSecondPointContext = (ctx.chatSummary ?? '').includes('巡检点001-落叶')
+        || (ctx.recalledMemory ?? []).some(chunk => chunk.text.includes('巡检点001-落叶'));
+      assert.equal(hasSecondPointContext, true, 'LLM context at turn 59 must carry turn-2 point "巡检点001-落叶" in L2 summary or L3 recall');
       return Response.json({
         model: 'mock-llm',
         choices: [{
@@ -167,7 +167,7 @@ test('60-turn conversation resolves turn-2 second point and turn-3 earliest task
             content: JSON.stringify({
               intent: 'submit_task',
               mode: 'new',
-              route: { selectors: [{ mode: 'explicit', points: ['东门'] }] },
+              route: { selectors: [{ mode: 'explicit', points: ['巡检点001-落叶'] }] },
               detection: 'leaves',
               execute_at: 'immediate'
             })
@@ -221,8 +221,8 @@ test('60-turn conversation resolves turn-2 second point and turn-3 earliest task
   await service.send(chat.id, { text: '你好，准备安排巡检工作。' });
   await service.drain();
 
-  // Turn 2: confirm 3 ordered points (2nd point = 东门)
-  await service.send(chat.id, { text: '请记住今天确认点位顺序：第一个点转角咖啡，第二个点东门，第三个点广场。' });
+  // Turn 2: confirm 3 ordered points (2nd point = 巡检点001-落叶)
+  await service.send(chat.id, { text: '请记住今天确认点位顺序：第一个点巡检点001-窗户，第二个点巡检点001-落叶，第三个点巡检点001-车位。' });
   await service.drain();
 
   // Turn 3: earliest task created and completed (stored in task list, task_memories, and task_event chunk)
@@ -234,8 +234,8 @@ test('60-turn conversation resolves turn-2 second point and turn-3 earliest task
     status: 'completed',
     createdAt: '2026-11-28T01:00:00.000Z',
     updatedAt: '2026-11-28T01:05:00.000Z',
-    result: ['转角咖啡窗户已关闭', '东门无明显落叶'],
-    summary: { points: [{ name: '转角咖啡', skill: '开关窗' }, { name: '东门', skill: '落叶' }], priority: '普通' }
+    result: ['巡检点001-窗户已关闭', '巡检点001-落叶无明显落叶'],
+    summary: { points: [{ name: '巡检点001-窗户', skill: '窗户检测' }, { name: '巡检点001-落叶', skill: '落叶检测' }], priority: '普通' }
   };
   store.addTask(chat.id, earlyTask);
   const earlyMem = mergeTaskObservation(createTaskMemoryRecord(earlyTask), {
@@ -246,9 +246,9 @@ test('60-turn conversation resolves turn-2 second point and turn-3 earliest task
   await memoryStore.upsertTaskMemory(earlyTask.id, chat.id, earlyMem);
   await memoryStore.appendMemoryChunk(chat.id, {
     source: 'task_event',
-    text: formatTaskEventChunk({ taskId: 'gw-task-001', deviceId: 'dog-001', status: 'completed', summary: '最早巡检单 转角咖啡→东门', results: earlyTask.result })
+    text: formatTaskEventChunk({ taskId: 'gw-task-001', deviceId: 'dog-001', status: 'completed', summary: '最早巡检单 巡检点001-窗户→巡检点001-落叶', results: earlyTask.result })
   });
-  await service.send(chat.id, { text: '最早那单任务 gw-task-001 已经跑完转角咖啡和东门了。' });
+  await service.send(chat.id, { text: '最早那单任务 gw-task-001 已经跑完巡检点001-窗户和巡检点001-落叶了。' });
   await service.drain();
 
   // Add a later task in the middle to ensure earliest-vs-latest disambiguation works
@@ -260,8 +260,8 @@ test('60-turn conversation resolves turn-2 second point and turn-3 earliest task
     status: 'completed',
     createdAt: '2026-11-28T02:00:00.000Z',
     updatedAt: '2026-11-28T02:05:00.000Z',
-    result: ['北楼窗户正常'],
-    summary: { points: [{ name: '北楼', skill: '开关窗' }], priority: '低' }
+    result: ['巡检点002-窗户正常'],
+    summary: { points: [{ name: '巡检点002-窗户', skill: '窗户检测' }], priority: '低' }
   };
   store.addTask(chat.id, laterTask);
   await memoryStore.upsertTaskMemory(laterTask.id, chat.id, createTaskMemoryRecord(laterTask));
@@ -276,22 +276,22 @@ test('60-turn conversation resolves turn-2 second point and turn-3 earliest task
   assert.ok(summarizeCalls >= 1, `expected background summarizer to run across 58 turns, calls=${summarizeCalls}`);
   const savedMem = await memoryStore.getChatMemory(chat.id);
   assert.ok(savedMem.version >= 1);
-  assert.ok(savedMem.summary.includes('东门'), `L2 summary should preserve turn-2 point 东门: ${savedMem.summary}`);
+  assert.ok(savedMem.summary.includes('巡检点001-落叶'), `L2 summary should preserve turn-2 point 巡检点001-落叶: ${savedMem.summary}`);
 
   // Turn 59: refer to turn-2's second point ("第二个点") — NOT present in L1!
   const turn59 = await service.send(chat.id, { text: '再去第二个点查落叶' });
   await service.drain();
   const payload59 = capturedPayloads.at(-1);
   const l1History59 = payload59.messages.slice(2, -1);
-  assert.equal(l1History59.some(m => m.content.includes('东门')), false, 'Turn 2 must already be evicted from L1 recent history');
-  assert.equal(turn59.reply.card?.kind, 'submit', 'Turn 59 must pass output-validator via L2/L3 mentionSources and propose 东门');
-  assert.deepEqual(turn59.reply.card?.details?.points?.map(p => p.name ?? p), ['东门']);
+  assert.equal(l1History59.some(m => m.content.includes('巡检点001-落叶')), false, 'Turn 2 must already be evicted from L1 recent history');
+  assert.equal(turn59.reply.card?.kind, 'submit', 'Turn 59 must pass output-validator via L2/L3 mentionSources and propose 巡检点001-落叶');
+  assert.deepEqual(turn59.reply.card?.details?.points?.map(p => p.name ?? p), ['巡检点001-落叶']);
 
   // Turn 60: refer to turn-3's earliest task ("最早那单")
   const turn60 = await service.send(chat.id, { text: '查一下最早那单的巡检结果' });
   await service.drain();
-  assert.match(turn60.reply.text, /转角咖啡窗户已关闭/);
-  assert.match(turn60.reply.text, /东门无明显落叶/);
+  assert.match(turn60.reply.text, /巡检点001-窗户已关闭/);
+  assert.match(turn60.reply.text, /巡检点001-落叶无明显落叶/);
 });
 
 test('dual tasks in the same conversation maintain strict per-task memory isolation without cross-talk', async () => {

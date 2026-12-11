@@ -44,8 +44,22 @@ function resolveClientConfig(envOrConfig = {}) {
   };
 }
 
+function isDashScopeBaseUrl(baseUrl) {
+  if (typeof baseUrl !== 'string' || !baseUrl.trim()) return false;
+  try {
+    const host = new URL(baseUrl.trim()).hostname.toLowerCase();
+    return host === 'dashscope.aliyuncs.com'
+      || host === 'dashscope-intl.aliyuncs.com'
+      || host.endsWith('.dashscope.aliyuncs.com')
+      || host.endsWith('.maas.aliyuncs.com');
+  } catch {
+    return false;
+  }
+}
+
 export function createChatClient(envOrConfig, { fetch: fetchImpl = null, metrics, timeoutMs = 20000 } = {}) {
   const cfg = resolveClientConfig(envOrConfig);
+  const disableThinkingOnJson = isDashScopeBaseUrl(cfg.baseUrl);
   return {
     isConfigured: () => Boolean(cfg.baseUrl),
     siteTimeZone: cfg.siteTimeZone,
@@ -64,6 +78,7 @@ export function createChatClient(envOrConfig, { fetch: fetchImpl = null, metrics
         body: JSON.stringify({
           model: cfg.modelName,
           ...(responseFormat && { response_format: responseFormat }),
+          ...(responseFormat && disableThinkingOnJson && { enable_thinking: false }),
           messages
         }),
         signal
@@ -329,6 +344,56 @@ function compactDraftContext(draft) {
   return context;
 }
 
+export function buildPendingCardContext(pending, now = Date.now()) {
+  if (!pending || pending.state !== 'proposed') return null;
+  if (typeof pending.id !== 'string' || !pending.id.trim()) return null;
+  if (!Number.isFinite(pending.expiresAt) || pending.expiresAt <= now) return null;
+  if (!['submit', 'cancel', 'schedule'].includes(pending.kind)) return null;
+  const optionChoices = Array.isArray(pending.options)
+    ? pending.options.map(option => option?.choice).filter(Boolean)
+    : [];
+  let allowedChoices;
+  if (pending.kind === 'schedule') {
+    allowedChoices = ['activate_schedule', 'dismiss'];
+  } else if (pending.kind === 'cancel') {
+    allowedChoices = ['cancel', 'dismiss'];
+  } else if (pending.device_state_at_confirm?.state === 'unavailable') {
+    allowedChoices = ['refresh', 'dismiss', ...(!pending.mayPreempt ? ['edit'] : [])];
+  } else if (pending.mayPreempt) {
+    allowedChoices = ['interrupt', 'clarify_preempt', 'dismiss'];
+  } else {
+    const base = optionChoices.length ? optionChoices : ['submit'];
+    allowedChoices = [...new Set([...base, 'dismiss', 'edit'])];
+  }
+  return {
+    id: pending.id,
+    kind: pending.kind,
+    deviceId: pending.deviceId ?? null,
+    deviceName: pending.details?.device ?? null,
+    mayPreempt: Boolean(pending.mayPreempt),
+    deviceState: pending.device_state_at_confirm?.state ?? null,
+    hint: pending.hint ?? null,
+    allowedChoices,
+    expiresInSec: Math.max(1, Math.ceil((pending.expiresAt - now) / 1000))
+  };
+}
+
+function validateConfirmCardContext(result, pendingCard) {
+  if (result?.intent !== 'confirm_card') return;
+  if (!pendingCard) {
+    throw new ModelError('MODEL_CONFIRM_CARD', '当前没有未过期的待确认卡片，不能输出 confirm_card。');
+  }
+  if (!pendingCard.allowedChoices.includes(result.choice)) {
+    throw new ModelError(
+      'MODEL_CONFIRM_CARD',
+      `当前待确认卡片仅允许 choice 为 ${pendingCard.allowedChoices.join('/')}，不能输出 ${result.choice}。`
+    );
+  }
+  if (result.card_id && result.card_id !== pendingCard.id) {
+    throw new ModelError('MODEL_CONFIRM_CARD', `card_id 必须匹配当前待确认卡片 ${pendingCard.id}。`);
+  }
+}
+
 function extractTaskMemoryTexts(taskMemList) {
   return (taskMemList ?? []).flatMap(entry => {
     const mem = entry?.memory ?? entry ?? {};
@@ -421,6 +486,7 @@ export function createLoopPlanner(envOrConfig, { fetch: fetchImpl = null, metric
     chatSummary: directChatSummary,
     taskMemories: directTaskMemories,
     recalledMemory: directRecalledMemory,
+    archivedDrafts: directArchivedDrafts,
     observations = [],
     availableTools = null,
     toolsDescription = '',
@@ -441,7 +507,10 @@ export function createLoopPlanner(envOrConfig, { fetch: fetchImpl = null, metric
       : (Array.isArray(memoryContext?.recalledMemory)
         ? memoryContext.recalledMemory
         : (Array.isArray(directRecalledMemory) ? directRecalledMemory : []));
-    const hasMemory = Boolean(chatSummary || taskMemList.length || memoryRecalled.length);
+    const archivedDraftList = Array.isArray(memoryContext?.archivedDrafts)
+      ? memoryContext.archivedDrafts
+      : (Array.isArray(directArchivedDrafts) ? directArchivedDrafts : []);
+    const hasMemory = Boolean(chatSummary || taskMemList.length || memoryRecalled.length || archivedDraftList.length);
 
     const prompt = assembleLoopSystemPrompt({
       semanticContext,
@@ -462,6 +531,14 @@ export function createLoopPlanner(envOrConfig, { fetch: fetchImpl = null, metric
     }
 
     const modelCatalog = buildModelCatalog(catalog);
+    const pendingCard = buildPendingCardContext(session?.pending);
+    const workingStateSummary = session?.workingState?.value && session.workingState.value !== 'idle'
+      ? {
+        state: session.workingState.value,
+        ...(session.workingState.context?.suspendedTurns ? { suspendedTurns: session.workingState.context.suspendedTurns } : {}),
+        ...(session.workingState.context?.lastDemoteReason ? { lastDemoteReason: session.workingState.context.lastDemoteReason } : {})
+      }
+      : null;
     const contextPayload = {
       step,
       maxSteps,
@@ -472,6 +549,9 @@ export function createLoopPlanner(envOrConfig, { fetch: fetchImpl = null, metric
       ...(deviceContext !== undefined && { deviceContext }),
       ...(queryFocus !== undefined && { queryFocus }),
       taskDraft: session?.taskDraft ?? null,
+      ...(workingStateSummary && { workingState: workingStateSummary }),
+      ...(pendingCard && { pendingCard }),
+      ...(archivedDraftList.length ? { archivedDrafts: archivedDraftList } : {}),
       ...(forced_intent !== undefined && { forced_intent }),
       ...(forced_mode !== undefined && { forced_mode }),
       draft: compactDraftContext(session?.draft),
@@ -562,6 +642,7 @@ export function createLoopPlanner(envOrConfig, { fetch: fetchImpl = null, metric
 
         const result = stepResult.parsed;
         validateForcedConstraints(result, { forced_intent, forced_mode });
+        validateConfirmCardContext(result, pendingCard);
         const { isEdit } = extractMentions(result);
         const taskMemoryTexts = extractTaskMemoryTexts(taskMemList);
         const observationTexts = extractObservationMentionTexts(observations);
@@ -674,7 +755,7 @@ export function createInterpreter(catalog, envOrConfig, { fetch: fetchImpl = nul
 
 async function requestModel({
   text, session, history, evidence, deviceContext, regions, uiScopeArea, trace, queryFocus, forced_intent, forced_mode,
-  draftPointLabels, checkRoute, semanticContext, chatSummary, taskMemories, recalledMemory, signal: requestSignal
+  draftPointLabels, checkRoute, semanticContext, chatSummary, taskMemories, recalledMemory, archivedDrafts, signal: requestSignal
 }, catalog, client) {
   const draftContext = draft => {
     if (!draft) return draft;
@@ -683,7 +764,8 @@ async function requestModel({
   };
   const memoryRecalled = Array.isArray(recalledMemory) ? recalledMemory : [];
   const taskMemList = Array.isArray(taskMemories) ? taskMemories : [];
-  const hasMemory = Boolean(chatSummary || taskMemList.length || memoryRecalled.length);
+  const archivedDraftList = Array.isArray(archivedDrafts) ? archivedDrafts : [];
+  const hasMemory = Boolean(chatSummary || taskMemList.length || memoryRecalled.length || archivedDraftList.length);
   const prompt = assembleSystemPrompt({ semanticContext, session, forced_intent, forced_mode, hasMemory });
   if (semanticContext) {
     trace?.('prompt_stats', {
@@ -693,6 +775,14 @@ async function requestModel({
       fewShotCount: prompt.fewShotCount
     });
   }
+  const pendingCard = buildPendingCardContext(session?.pending);
+  const workingStateSummary = session?.workingState?.value && session.workingState.value !== 'idle'
+    ? {
+      state: session.workingState.value,
+      ...(session.workingState.context?.suspendedTurns ? { suspendedTurns: session.workingState.context.suspendedTurns } : {}),
+      ...(session.workingState.context?.lastDemoteReason ? { lastDemoteReason: session.workingState.context.lastDemoteReason } : {})
+    }
+    : null;
   const messages = [
     { role: 'system', content: prompt.text },
     {
@@ -705,6 +795,9 @@ async function requestModel({
         deviceContext,
         queryFocus,
         taskDraft: session.taskDraft,
+        ...(workingStateSummary && { workingState: workingStateSummary }),
+        ...(pendingCard && { pendingCard }),
+        ...(archivedDraftList.length ? { archivedDrafts: archivedDraftList } : {}),
         forced_intent,
         forced_mode,
         draft: draftContext(session.draft),
@@ -742,6 +835,7 @@ async function requestModel({
       catch { throw new ModelError('MODEL_JSON', '模型文本必须是有效的 JSON 对象。'); }
       const result = validateOutput(parsed);
       validateForcedConstraints(result, { forced_intent, forced_mode });
+      validateConfirmCardContext(result, pendingCard);
       const { isEdit } = extractMentions(result);
       const taskMemoryTexts = taskMemList.flatMap(entry => {
         const mem = entry?.memory ?? entry ?? {};

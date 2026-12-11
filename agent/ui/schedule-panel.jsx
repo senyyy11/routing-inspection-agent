@@ -23,9 +23,14 @@ function pointAvailableOn(point, deviceId) {
   return !Array.isArray(point.available_on) || point.available_on.length === 0 || point.available_on.includes(deviceId);
 }
 
-function supportsWindowDetection(point) {
-  if (Array.isArray(point.capabilities)) return point.capabilities.includes('window');
-  return point.detection === 'window';
+function pointCapabilities(point) {
+  if (Array.isArray(point.capabilities)) return point.capabilities.filter(Boolean);
+  return typeof point.detection === 'string' && point.detection.trim() ? [point.detection.trim()] : [];
+}
+
+function detectionDisplayName(code, catalog) {
+  const name = catalog?.detectionCatalog?.[code]?.name ?? catalog?.detections?.[code] ?? code;
+  return /检测$|报警$/u.test(name) ? name : `${name}检测`;
 }
 
 export function ScheduleSummary({ details, route }) {
@@ -52,13 +57,18 @@ function ScheduleForm({ catalog, deviceId, rule, siteTimeZone, onPreview, onClos
   const [targetDevice, setTargetDevice] = useState(rule?.device_id ?? deviceId);
   const [points, setPoints] = useState(() => config?.command.points.map(point => point.pointId) ?? []);
   const [editPoints, setEditPoints] = useState(!rule);
-  const [detectWindow, setDetectWindow] = useState(() => Boolean(
-    config?.command?.points?.some(point =>
-      Array.isArray(point.detections) ? point.detections.includes('window') : point.detection === 'window'
-    )
-  ));
+  const enabledPointDefs = Object.values(catalog.detectionCatalog ?? {})
+    .filter(item => item && item.enabled !== false && item.scope === 'point');
   const enabledGlobalDefs = Object.values(catalog.detectionCatalog ?? {})
     .filter(item => item && item.enabled !== false && item.scope === 'global');
+  const [selectedPointDetections, setSelectedPointDetections] = useState(() => {
+    const existing = new Set();
+    for (const pt of config?.command?.points ?? []) {
+      const list = Array.isArray(pt.detections) ? pt.detections : (pt.detection ? [pt.detection] : []);
+      for (const code of list) if (code) existing.add(code);
+    }
+    return [...existing];
+  });
   const [globalDetection, setGlobalDetection] = useState(() => {
     const existing = config?.command?.global_detections;
     if (Array.isArray(existing) && existing.length) return existing[0];
@@ -68,24 +78,26 @@ function ScheduleForm({ catalog, deviceId, rule, siteTimeZone, onPreview, onClos
   const [noEnd, setNoEnd] = useState(config?.timing.endsOn === null);
   const [hour, setHour] = useState(config ? String(config.timing.hour).padStart(2, '0') + ':' + String(config.timing.minute).padStart(2, '0') : '08:00');
   const [weekdays, setWeekdays] = useState(config?.timing.cron.split(' ').at(-1) ?? '*');
+  function togglePointDetection(code, checked) {
+    setSelectedPointDetections(prev => (checked ? [...new Set([...prev, code])] : prev.filter(item => item !== code)));
+  }
   function submit(event) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const [h, m] = hour.split(':').map(Number);
     const pointParams = editPoints ? points.map(pointId => {
       const point = catalog.points.find(item => item.id === pointId);
-      return detectWindow && point && supportsWindowDetection(point)
-        ? { point: pointId, detections: ['window'] }
-        : { point: pointId };
+      const matched = point ? pointCapabilities(point).filter(code => selectedPointDetections.includes(code)) : [];
+      return matched.length ? { point: pointId, detections: matched } : { point: pointId };
     }) : undefined;
-    const hasPerPointWindow = Boolean(pointParams?.some(item => item.detections?.length));
+    const hasPerPointDetection = Boolean(pointParams?.some(item => item.detections?.length));
     const globalDetections = globalDetection ? [globalDetection] : [];
     const selectedDetections = [
-      ...(detectWindow ? ['window'] : []),
+      ...selectedPointDetections,
       ...(globalDetection ? [globalDetection] : [])
     ];
     const detectionParams = editPoints
-      ? (hasPerPointWindow
+      ? (hasPerPointDetection
           ? { global_detections: globalDetections }
           : globalDetections.length
             ? { detections: globalDetections, global_detections: globalDetections }
@@ -123,23 +135,32 @@ function ScheduleForm({ catalog, deviceId, rule, siteTimeZone, onPreview, onClos
       {Object.entries(priorities).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
     <fieldset>
       <legend>检测任务</legend>
-      <label><input type="checkbox" checked={detectWindow} onChange={event => setDetectWindow(event.target.checked)} />点位开关窗检测（仅对支持点位生效）</label>
-      <label>全局检测（单次最多选 1 项）
+      {enabledPointDefs.map(item => (
+        <label key={item.code}>
+          <input type="checkbox" checked={selectedPointDetections.includes(item.code)}
+            onChange={event => togglePointDetection(item.code, event.target.checked)} />
+          点位{detectionDisplayName(item.code, catalog)}（仅对支持点位生效）
+        </label>
+      ))}
+      {enabledGlobalDefs.length > 0 && <label>全局检测（单次最多选 1 项）
         <select value={globalDetection} onChange={event => setGlobalDetection(event.target.value)}>
           <option value="">无（仅默认火情）</option>
-          {(enabledGlobalDefs.length ? enabledGlobalDefs : [{ code: 'leaves', name: '落叶' }]).map(item => (
-            <option key={item.code} value={item.code}>{item.name}检测（全程）</option>
+          {enabledGlobalDefs.map(item => (
+            <option key={item.code} value={item.code}>{detectionDisplayName(item.code, catalog)}（全程）</option>
           ))}
         </select>
-      </label>
-      <small>火情检测默认全程开启，无需单独选择；全局检测单次巡检最多支持开启 1 项。</small>
+      </label>}
+      <small>火情检测默认全程开启，无需单独选择；若均不勾选则执行常规巡检。</small>
     </fieldset>
     {rule && <label><input type="checkbox" checked={editPoints} onChange={event => setEditPoints(event.target.checked)} />改为手动指定点位</label>}
     {editPoints && <><fieldset><legend>巡检点位</legend>{catalog.points.filter(point => pointAvailableOn(point, targetDevice)
-      || points.includes(point.id)).map(point => <label key={point.id}>
+      || points.includes(point.id)).map(point => {
+      const caps = pointCapabilities(point).map(code => detectionDisplayName(code, catalog));
+      return <label key={point.id}>
       <input type="checkbox" checked={points.includes(point.id)} onChange={event => setPoints(previous =>
         event.target.checked ? [...previous, point.id] : previous.filter(id => id !== point.id))} />
-      {point.name}{supportsWindowDetection(point) && ' · 支持开关窗'}{!pointAvailableOn(point, targetDevice) && ' · 当前设备不可用'}</label>)}
+      {point.name}{caps.length > 0 && ` · 支持${caps.join('、')}`}{!pointAvailableOn(point, targetDevice) && ' · 当前设备不可用'}</label>;
+    })}
       {points.filter(id => !catalog.points.some(point => point.id === id)).map(id => <label key={id}>
         <input type="checkbox" checked onChange={() => setPoints(previous => previous.filter(pointId => pointId !== id))} />原点位 · 已不可用
       </label>)}

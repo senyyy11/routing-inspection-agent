@@ -39,12 +39,44 @@ function stripAsciiControlChars(text) {
   return text.replace(/[\u0000-\u001F\u007F]/g, '').trim();
 }
 
+const TTS_CACHE_MAX_ENTRIES = 100;
+const TTS_CACHE_MAX_CHARS = 120;
+const TTS_CACHE_MAX_BYTES = 20 * 1024 * 1024;
+const TTS_CACHE_MAX_ITEM_BYTES = 2 * 1024 * 1024;
+
 export function createVoiceService({ config = {}, voiceClient, loadCatalog, metrics } = {}) {
   let activeAsr = 0;
   let activeTts = 0;
+  const ttsCache = new Map();
+  let ttsCacheBytes = 0;
 
   const asrCfg = config?.asr ?? {};
   const ttsCfg = config?.tts ?? {};
+
+  function getCachedTts(key) {
+    const entry = ttsCache.get(key);
+    if (!entry) return null;
+    ttsCache.delete(key);
+    ttsCache.set(key, entry);
+    return entry;
+  }
+
+  function setCachedTts(key, entry) {
+    if (!entry?.audioBuffer?.length || entry.audioBuffer.length > TTS_CACHE_MAX_ITEM_BYTES) return;
+    if (ttsCache.has(key)) {
+      ttsCacheBytes -= ttsCache.get(key).audioBuffer.length;
+      ttsCache.delete(key);
+    }
+    ttsCache.set(key, entry);
+    ttsCacheBytes += entry.audioBuffer.length;
+    while (ttsCache.size > TTS_CACHE_MAX_ENTRIES || ttsCacheBytes > TTS_CACHE_MAX_BYTES) {
+      const oldestKey = ttsCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = ttsCache.get(oldestKey);
+      ttsCache.delete(oldestKey);
+      ttsCacheBytes = Math.max(0, ttsCacheBytes - (oldest?.audioBuffer?.length ?? 0));
+    }
+  }
 
   const asrMaxBytes = Number.isFinite(asrCfg.maxBytes) && asrCfg.maxBytes > 0 ? asrCfg.maxBytes : 5242880;
   const asrTimeoutMs = Number.isFinite(asrCfg.timeoutMs) && asrCfg.timeoutMs > 0 ? asrCfg.timeoutMs : 20000;
@@ -210,6 +242,22 @@ export function createVoiceService({ config = {}, voiceClient, loadCatalog, metr
         throw signal.reason ?? new DOMException('Aborted', 'AbortError');
       }
 
+      const cacheable = cleanedText.length <= TTS_CACHE_MAX_CHARS;
+      const cacheKey = cacheable
+        ? `${ttsCfg.provider || ''}|${ttsCfg.model || ''}|${voice || ttsCfg.voice || ''}|${format || ttsCfg.format || ''}|${ttsCfg.speed ?? 1}|${cleanedText}`
+        : null;
+      if (cacheKey) {
+        const hit = getCachedTts(cacheKey);
+        if (hit) {
+          return {
+            audioBuffer: hit.audioBuffer,
+            contentType: hit.contentType,
+            ...(Number.isFinite(hit.playbackRate) && { playbackRate: hit.playbackRate }),
+            cached: true
+          };
+        }
+      }
+
       // voiceClient records metrics for calls that reach it; do not double-record here.
       const result = await voiceClient.synthesize({
         text: cleanedText,
@@ -218,9 +266,19 @@ export function createVoiceService({ config = {}, voiceClient, loadCatalog, metr
         signal
       });
 
+      const resolvedPlaybackRate = Number.isFinite(result.playbackRate) ? result.playbackRate : 1;
+      if (cacheKey && result?.audioBuffer?.length) {
+        setCachedTts(cacheKey, {
+          audioBuffer: result.audioBuffer,
+          contentType: result.contentType,
+          playbackRate: resolvedPlaybackRate
+        });
+      }
+
       return {
         audioBuffer: result.audioBuffer,
-        contentType: result.contentType
+        contentType: result.contentType,
+        ...(resolvedPlaybackRate !== 1 && { playbackRate: resolvedPlaybackRate })
       };
     } finally {
       activeTts = Math.max(0, activeTts - 1);

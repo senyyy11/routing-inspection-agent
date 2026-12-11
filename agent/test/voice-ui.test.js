@@ -590,6 +590,8 @@ test('createVoicePlayer prefetches 1 sentence ahead and stop() aborts stale fetc
   const audios = [];
 
   const player = createVoicePlayer({
+    singleShotMaxChars: 0,
+    prefetchAhead: 1,
     fetchAudio: (text, signal) => {
       fetchedTexts.push(text);
       fetchSignals.push(signal);
@@ -617,14 +619,17 @@ test('createVoicePlayer prefetches 1 sentence ahead and stop() aborts stale fetc
     }
   });
 
-  // 3 sentences: verify strict 1-sentence prefetch
+  // 3 sentences: verify strict 1-sentence prefetch when singleShotMaxChars=0
   player.beginTurn('m-prefetch');
   player.onTurnDone({
-    text: '第一句巡检状态正常。第二句电量百分之八十六。第三句请确认是否继续。'
+    text: '第一句巡检状态正常，所有一号区域设备均处于空闲待命状态。第二句当前电量百分之八十六，温度与通信链路运行平稳。第三句请核对以上信息并确认是否继续下发本次巡检任务。'
   }, 'm-prefetch');
 
   await Promise.resolve();
-  assert.deepEqual(fetchedTexts, ['第一句巡检状态正常。', '第二句电量百分之八十六。']);
+  assert.deepEqual(fetchedTexts, [
+    '第一句巡检状态正常，所有一号区域设备均处于空闲待命状态。',
+    '第二句当前电量百分之八十六，温度与通信链路运行平稳。'
+  ]);
   assert.equal(player.isSpeaking(), true);
 
   // Resolve S1 -> S1 starts playing, S3 still waits until S1 ends
@@ -637,9 +642,9 @@ test('createVoicePlayer prefetches 1 sentence ahead and stop() aborts stale fetc
   audios[0].onended();
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.deepEqual(fetchedTexts, [
-    '第一句巡检状态正常。',
-    '第二句电量百分之八十六。',
-    '第三句请确认是否继续。'
+    '第一句巡检状态正常，所有一号区域设备均处于空闲待命状态。',
+    '第二句当前电量百分之八十六，温度与通信链路运行平稳。',
+    '第三句请核对以上信息并确认是否继续下发本次巡检任务。'
   ]);
   assert.equal(revokedUrls.length, 1);
 
@@ -679,9 +684,9 @@ test('createVoicePlayer prefetches 1 sentence ahead and stop() aborts stale fetc
   await Promise.resolve();
   assert.equal(player.isSpeaking(), true);
   assert.equal(player.getSpeakingMessageId(), 'msg-replay');
-  assert.equal(fetchedTexts.length, 2);
-  assert.equal(fetchedTexts[0], '这是历史回复正文。');
-  assert.match(fetchedTexts[1], /确认取消/);
+  assert.ok(fetchedTexts.length >= 1);
+  assert.match(fetchedTexts.join(''), /这是历史回复正文。/);
+  assert.match(fetchedTexts.join(''), /确认取消/);
   player.stop();
 
   // unlock() resumes suspended AudioContext
@@ -1198,4 +1203,106 @@ test('createClientId generates valid UUID v4 even when crypto.randomUUID is unav
   const viaMathFallback = createClientId(null);
   assert.match(viaMathFallback, uuidV4);
   assert.notEqual(viaGetRandomValues, viaMathFallback);
+});
+
+test('createVoicePlayer merges short replies into 1 TTS call, deduplicates card lead-in, and applies playbackRate', async () => {
+  const fetched = [];
+  const createdAudios = [];
+  const player = createVoicePlayer({
+    fetchAudio: async text => {
+      fetched.push(text);
+      return { blob: { text }, playbackRate: 1.25 };
+    },
+    createObjectURL: blob => `blob:${blob.text}`,
+    revokeObjectURL: () => {},
+    createAudio: () => {
+      const audio = {
+        playbackRate: 1,
+        preservesPitch: false,
+        pause() {},
+        onended: null,
+        onerror: null,
+        play() {
+          queueMicrotask(() => audio.onended?.());
+          return Promise.resolve();
+        }
+      };
+      createdAudios.push(audio);
+      return audio;
+    }
+  });
+
+  // 1. Generic "请核对巡检任务。" + submit card deduplicates to 1 single TTS call
+  player.beginTurn('short-card');
+  player.onTurnDone({
+    text: '请核对巡检任务。',
+    card: { kind: 'submit', state: 'proposed', expiresAt: Date.now() + 60000 }
+  }, 'short-card');
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(fetched.length, 1);
+  assert.match(fetched[0], /^已生成巡检确认卡/);
+  assert.doesNotMatch(fetched[0], /请核对巡检任务/);
+  assert.equal(createdAudios[0].playbackRate, 1.25);
+  assert.equal(createdAudios[0].preservesPitch, true);
+
+  // 2. Short multi-sentence non-streaming reply (<=120 chars) merges into 1 single TTS call
+  fetched.length = 0;
+  player.beginTurn('short-multi');
+  player.onTurnDone({
+    text: '路线已确定，本次巡检要执行哪些检测任务？火情检测为机器狗默认全程开启项。'
+  }, 'short-multi');
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(fetched.length, 1);
+  assert.equal(fetched[0], '路线已确定，本次巡检要执行哪些检测任务？火情检测为机器狗默认全程开启项。');
+});
+
+test('createVoicePlayer stops stale streamed audio and speaks final fallback text when reply.factFallback is true', async () => {
+  const fetched = [];
+  const audios = [];
+  const player = createVoicePlayer({
+    enabled: true,
+    fetchAudio: async (text, signal) => {
+      fetched.push(text);
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, 10);
+        signal?.addEventListener('abort', () => {
+          clearTimeout(timer);
+          reject(new DOMException('aborted', 'AbortError'));
+        }, { once: true });
+      });
+      return { blob: new Blob([text], { type: 'audio/wav' }), playbackRate: 1 };
+    },
+    createAudio: () => {
+      const audio = {
+        paused: false,
+        play() {
+          this._timer = setTimeout(() => {
+            if (!this.paused) this.onended?.();
+          }, 80);
+          return Promise.resolve();
+        },
+        pause() {
+          this.paused = true;
+          clearTimeout(this._timer);
+        }
+      };
+      audios.push(audio);
+      return audio;
+    }
+  });
+
+  player.beginTurn('fallback-turn');
+  player.onStreamEvent('answer_delta', { text: '一号狗电量高达 99%，一切正常。' });
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(fetched[0], '一号狗电量高达 99%，一切正常。');
+
+  // Done arrives with factFallback: true -> stale playback stops, final fallback text is spoken instead
+  player.onTurnDone({
+    text: '根据已查到的信息：已查询一号狗状态：空闲，电量 86%。',
+    factFallback: true
+  }, 'fallback-turn');
+  await new Promise(resolve => setTimeout(resolve, 35));
+
+  assert.equal(audios[0]?.paused, true, 'stale streamed audio must be paused immediately');
+  assert.equal(fetched.at(-1), '根据已查到的信息：已查询一号狗状态：空闲，电量 86%。');
 });

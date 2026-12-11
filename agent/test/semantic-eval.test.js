@@ -46,22 +46,22 @@ test('P2 semantic evaluation covers >= 40 cases across lexical degraded and vect
 
 test('semantic location candidates NEVER auto-resolve and lexical exact/alias still wins', async () => {
   // Even a single high-score semantic candidate must return ambiguous (never resolved).
-  const colloquial = resolveLocation('喝咖啡那块', catalog.points, {
+  const colloquial = resolveLocation('树叶堆积那块', catalog.points, {
     deviceId: 'dog-001',
-    semanticCandidates: [{ point_id: '1-3', name: '咖啡厅', score: 0.99, match_by: 'semantic_vector' }]
+    semanticCandidates: [{ point_id: 'pt-leaves-001', name: '巡检点001-落叶', score: 0.99, match_by: 'semantic_vector' }]
   });
   assert.equal(colloquial.status, 'ambiguous');
   assert.equal(colloquial.candidates.length, 1);
-  assert.equal(colloquial.candidates[0].point_id, '1-3');
+  assert.equal(colloquial.candidates[0].point_id, 'pt-leaves-001');
   assert.equal(colloquial.candidates[0].match_by, 'semantic_vector');
 
   // Exact / alias matches still auto-resolve without interference.
-  const exact = resolveLocation('咖啡厅', catalog.points, {
+  const exact = resolveLocation('巡检点001-落叶', catalog.points, {
     deviceId: 'dog-001',
-    semanticCandidates: [{ point_id: '4-3', name: '东门', score: 0.95, match_by: 'semantic_vector' }]
+    semanticCandidates: [{ point_id: 'pt-parking-001', name: '巡检点001-车位', score: 0.95, match_by: 'semantic_vector' }]
   });
   assert.equal(exact.status, 'resolved');
-  assert.equal(exact.candidates[0].point_id, '1-3');
+  assert.equal(exact.candidates[0].point_id, 'pt-leaves-001');
   assert.equal(exact.candidates[0].match_by, 'name');
 
   // End-to-end: colloquial point must produce locationChoice (ambiguous), NEVER a submit confirmation card.
@@ -77,7 +77,7 @@ test('semantic location candidates NEVER auto-resolve and lexical exact/alias st
         content: JSON.stringify({
           intent: 'submit_task',
           mode: 'new',
-          route: { selectors: [{ mode: 'explicit', points: ['喝咖啡那块'] }] },
+          route: { selectors: [{ mode: 'explicit', points: ['树叶堆积那块'] }] },
           detections: ['leaves'],
           execute_at: 'immediate'
         })
@@ -89,13 +89,13 @@ test('semantic location candidates NEVER auto-resolve and lexical exact/alias st
     const agent = createAgent(catalog, createInterpreter(catalog, { MODEL_BASE_URL: 'https://test.invalid', MODEL_NAME: 'test-model' }), undefined, { semanticMatcher: matcher });
     const reply = await agent({
       session,
-      text: '去喝咖啡那块查落叶',
+      text: '去树叶堆积那块查落叶',
       history: [],
       tools: { deviceStatus: async () => ({ state: 'idle', battery: 86, current_task: null, pending_tasks: [] }) }
     });
     assert.equal(reply.proposal, undefined, 'semantic-only candidate must never produce a confirmation card directly');
     assert.equal(reply.errorCode, 'POINT_AMBIGUOUS');
-    assert.ok(reply.locationChoice?.candidates?.some(c => c.point_id === '1-3'), 'locationChoice must present 咖啡厅 for user confirmation');
+    assert.ok(reply.locationChoice?.candidates?.some(c => c.point_id === 'pt-leaves-001'), 'locationChoice must present 巡检点001-落叶 for user confirmation');
   } finally {
     globalThis.fetch = fetchOriginal;
   }
@@ -103,23 +103,23 @@ test('semantic location candidates NEVER auto-resolve and lexical exact/alias st
 
 test('output-validator allows semantic anchor mentions while rejecting hallucinated locations', () => {
   const semanticContext = {
-    anchorTerms: ['咖啡厅', '咖啡店', '咖啡馆']
+    anchorTerms: ['巡检点001-落叶', '1号落叶', '001枯叶']
   };
   const sources = collectMentionSources({
-    text: '去喝咖啡那块查落叶',
+    text: '去树叶堆积那块查落叶',
     semanticContext
   });
 
   // Allowed: anchored by semantic recall
   assert.doesNotThrow(() => validateMentions({
     intent: 'create',
-    route: { selectors: [{ mode: 'explicit', points: ['咖啡厅'] }] }
+    route: { selectors: [{ mode: 'explicit', points: ['巡检点001-落叶'] }] }
   }, sources));
 
   // Rejected: hallucinated location neither in text nor in semantic anchors
   assert.throws(() => validateMentions({
     intent: 'create',
-    route: { selectors: [{ mode: 'explicit', points: ['106号楼北侧东'] }] }
+    route: { selectors: [{ mode: 'explicit', points: ['巡检点003-车位'] }] }
   }, sources), error => error.code === 'MODEL_LOCATION_MENTION');
 });
 
@@ -141,7 +141,7 @@ test('chat-client retry includes semantic few-shots, forwards usage to metrics, 
     return Response.json({
       model: 'test-model',
       usage: { prompt_tokens: 260, completion_tokens: 35, total_tokens: 295 },
-      choices: [{ message: { content: JSON.stringify({ intent: 'create', route: { selectors: [{ mode: 'explicit', points: ['咖啡厅'] }] } }) } }]
+      choices: [{ message: { content: JSON.stringify({ intent: 'create', route: { selectors: [{ mode: 'explicit', points: ['巡检点001-落叶'] }] } }) } }]
     });
   };
 
@@ -152,18 +152,18 @@ test('chat-client retry includes semantic few-shots, forwards usage to metrics, 
       degraded: true,
       degradeReason: 'unconfigured',
       intents: [{ intent: 'create', score: 0.78 }],
-      fewShots: [{ text: '去咖啡厅查落叶', intent: 'create', exampleOutput: { intent: 'submit_task', mode: 'new' } }],
-      points: [{ point_id: '1-3', name: '咖啡厅', region: '咖啡厅、篮球场', regions: ['咖啡厅', '篮球场'], aliases: ['咖啡店'], score: 0.72 }],
-      detections: [{ code: 'leaves', name: '落叶', score: 0.8 }],
+      fewShots: [{ text: '去巡检点001-落叶查落叶', intent: 'create', exampleOutput: { intent: 'submit_task', mode: 'new' } }],
+      points: [{ point_id: 'pt-leaves-001', name: '巡检点001-落叶', region: '默认区域1', regions: ['默认区域1'], aliases: ['1号落叶'], score: 0.72 }],
+      detections: [{ code: 'leaves', name: '落叶检测', score: 0.8 }],
       routeGroups: [],
-      anchorTerms: ['咖啡厅', '咖啡店']
+      anchorTerms: ['巡检点001-落叶', '1号落叶']
     };
     evidence.push({ event: 'semantic_recall', detail: { degraded: true, intents: semanticContext.intents, points: semanticContext.points } });
     const result = await interpret({
-      text: '去喝咖啡那块查落叶',
+      text: '去树叶堆积那块查落叶',
       session: { id: 'retry-chat', deviceId: 'dog-001', phase: 'draft', draft: {} },
       history: [],
-      regions: ['咖啡厅', '篮球场'],
+      regions: ['默认区域1'],
       semanticContext,
       trace: (event, detail) => evidence.push({ event, detail })
     });
@@ -172,7 +172,7 @@ test('chat-client retry includes semantic few-shots, forwards usage to metrics, 
     assert.equal(capturedBodies.length, 2);
     const retryPrompt = capturedBodies[1].messages.at(-1).content;
     assert.match(retryPrompt, /MODEL_LOCATION_MENTION/);
-    assert.match(retryPrompt, /去咖啡厅查落叶/);
+    assert.match(retryPrompt, /去巡检点001-落叶查落叶/);
 
     const snap = metrics.snapshot();
     assert.equal(snap.model.calls, 2);
@@ -186,7 +186,7 @@ test('chat-client retry includes semantic few-shots, forwards usage to metrics, 
       chatId: 'retry-chat',
       turnId: 'turn-1',
       deviceId: 'dog-001',
-      text: '去喝咖啡那块查窗户',
+      text: '去树叶堆积那块查落叶',
       evidence,
       reply: '请确认点位'
     });

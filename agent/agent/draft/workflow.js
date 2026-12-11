@@ -17,6 +17,7 @@ import { editRoute, routeDifference } from '../route/route-editor.js';
 import { prioritySnapshot } from '../inspection-skill.js';
 import { terminalTask } from '../task-state.js';
 import { adaptDeviceSnapshot, triValue } from '../query/device-snapshot.js';
+import { restoreLatestArchivedDraft } from '../memory/working-state.js';
 
 export { resolveTaskDetections };
 
@@ -223,6 +224,9 @@ export async function handle(session, input, tools, catalog, messageId, uiScopeA
   if (session.phase === 'dispatch_unknown') return say('上一条下发未取得明确回执，请先核实设备记录。');
 
   if (input.intent === 'review') {
+    if (!session.taskDraft && !Object.keys(session.draft ?? {}).length && session.archivedDrafts?.length) {
+      restoreLatestArchivedDraft(session);
+    }
     const active = ensureTaskDraft(session, catalog);
     if (active?.missing.length) return draftPrompt(session, catalog);
     const selection = resolveDeviceScope(catalog, input.device, session.draftDeviceId ?? session.deviceId, true);

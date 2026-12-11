@@ -193,7 +193,7 @@ test('HTTP, PostgreSQL and MQTT simulated devices work together', { skip: !DATAB
     assert.equal(drafted.reply.card, undefined);
     assert.match(drafted.reply.text, /没有变化/);
     assert.equal(drafted.session.pending.id, coffeeDraft.reply.card.id);
-    assert.equal(drafted.session.pending.expiresAt - drafted.session.pending.createdAt, 60_000);
+    assert.equal(drafted.session.pending.expiresAt - drafted.session.pending.createdAt, 90_000);
     assert.ok(drafted.session.pending.expiresAt > Date.now());
     const draftRead = await chat(first, '查这个待确认任务的优先级');
     assert.match(draftRead.reply.text, /普通（默认）/);

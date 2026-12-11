@@ -99,7 +99,7 @@ const PREEMPT_VAGUE_PHRASES = new Set([
   '好的'
 ]);
 
-const PREEMPT_CLARIFY_REPLY = '当前设备正在运行任务，如需打断请明确说“确认打断并下发”，或说“取消本次下发”。';
+export const PREEMPT_CLARIFY_REPLY = '当前设备正在运行任务，如需打断请明确说“确认打断并下发”，或说“取消本次下发”。';
 
 function dedupeStrings(values) {
   const seen = new Set();

@@ -1,6 +1,29 @@
 import { availablePoints, capabilitiesOf, regionsOf, resolveLocation } from '../semantic/location-resolver.js';
 import { catalogDetectionDefs } from '../route/route-selector.js';
 import { triValue } from '../query/device-snapshot.js';
+import { stateLabels, taskLabels } from '../task-state.js';
+
+const DEVICE_STATE_LABELS = Object.freeze({
+  ...stateLabels,
+  unavailable: '状态不可用',
+  unknown: '状态未知'
+});
+
+function localizeDeviceState(state) {
+  if (typeof state === 'string' && Object.hasOwn(DEVICE_STATE_LABELS, state)) {
+    return DEVICE_STATE_LABELS[state];
+  }
+  return state || '状态未知';
+}
+
+function localizeTaskStatus(status) {
+  if (typeof status === 'string' && Object.hasOwn(taskLabels, status)) {
+    return taskLabels[status];
+  }
+  if (status === 'unavailable') return '状态不可用';
+  if (status === 'unknown') return '状态未知';
+  return status || '状态未知';
+}
 
 function unwrapTri(field) {
   if (field === undefined || field === null) return undefined;
@@ -61,7 +84,7 @@ export function registerBuiltinTools(registry, deps = {}) {
     summarizeForUi: (_input, data) => {
       if (!data) return '未获取到设备状态';
       const label = data.deviceName ?? '设备';
-      const state = data.state ?? '未知';
+      const state = localizeDeviceState(data.state);
       const battery = data.battery != null ? `，电量 ${data.battery}%` : '';
       return `已查询${label}状态：${state}${battery}`;
     },
@@ -145,7 +168,7 @@ export function registerBuiltinTools(registry, deps = {}) {
       if (!data) return '未获取到任务实时信息';
       if (input.kind === 'images') return `已查询任务抓拍图片，共 ${data.total ?? data.images?.length ?? 0} 张`;
       if (input.kind === 'alarms') return `已查询任务告警，共 ${Array.isArray(data.alarms) ? data.alarms.length : 0} 条`;
-      return `已查询任务状态：${data.status ?? 'unknown'}${data.progress != null ? `（进度 ${data.progress}%）` : ''}`;
+      return `已查询任务状态：${localizeTaskStatus(data.status)}${data.progress != null ? `（进度 ${data.progress}%）` : ''}`;
     },
     async handler(input, ctx) {
       const catalog = getCatalog(ctx);

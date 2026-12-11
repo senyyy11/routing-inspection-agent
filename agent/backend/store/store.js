@@ -263,7 +263,7 @@ export async function openStore(connectionString, { demo = true, baseCatalog } =
       const { rows } = await pool.query(`SELECT body->'card' AS card, created_at AS "createdAt"
         FROM inspection_chat_messages WHERE chat_id=$1 AND role='assistant' AND body->'card'->>'kind'='submit'
         ORDER BY id DESC`, [id]);
-      return rows.map(({ card, createdAt }) => ({ ...card, createdAt: card.createdAt ?? createdAt ?? (card.expiresAt - 60_000), state: 'closed' }));
+      return rows.map(({ card, createdAt }) => ({ ...card, createdAt: card.createdAt ?? createdAt ?? (card.expiresAt - 90_000), state: 'closed' }));
     },
     async commitReply(session, reply, turnId, confirmationId = null, replaceId = null, { readonly, supersededId = null, baseDraft } = {}) {
       return transaction(async connection => {

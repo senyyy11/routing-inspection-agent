@@ -100,10 +100,12 @@ function formatWireDetections(value) {
 
 function formatCreatePoint(point) {
   if (!point || typeof point !== 'object') return point;
-  const { pointId, point: existingPoint, detections, ...rest } = point;
+  const { pointId, point: existingPoint, lat, lng, detections, ...rest } = point;
   const formatted = {};
   if (existingPoint !== undefined) {
     formatted.point = formatWirePointId(existingPoint);
+  } else if (Number.isFinite(lng) && Number.isFinite(lat)) {
+    formatted.point = [lng, lat];
   } else if (pointId !== undefined) {
     formatted.point = formatWirePointId(pointId);
   }

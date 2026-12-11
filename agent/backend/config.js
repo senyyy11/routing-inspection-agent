@@ -6,11 +6,14 @@ const ALLOWED_HTTP_PROTOCOLS = new Set(['http:', 'https:']);
 const ALLOWED_MQTT_PROTOCOLS = new Set(['mqtt:', 'mqtts:', 'ws:', 'wss:', 'tcp:', 'ssl:']);
 const ALLOWED_DB_PROTOCOLS = new Set(['postgres:', 'postgresql:']);
 const ALLOWED_THINKING_MODES = new Set(['off', 'summary', 'full']);
-const ALLOWED_VOICE_PROVIDERS = new Set(['volcengine', 'openai-compat', 'mock']);
+const ALLOWED_VOICE_PROVIDERS = new Set(['volcengine', 'dashscope', 'openai-compat', 'mock']);
 const ALLOWED_VOICE_TTS_FORMATS = new Set(['mp3', 'wav']);
 const DEFAULT_VOLCENGINE_BASE_URL = 'https://openspeech.bytedance.com';
 const DEFAULT_VOLCENGINE_ASR_PATH = '/api/v3/auc/bigmodel/recognize/flash';
 const DEFAULT_VOLCENGINE_TTS_PATH = '/api/v1/tts';
+const DEFAULT_DASHSCOPE_BASE_URL = 'https://dashscope.aliyuncs.com';
+const DEFAULT_DASHSCOPE_ASR_PATH = '/compatible-mode/v1/chat/completions';
+const DEFAULT_DASHSCOPE_TTS_PATH = '/api/v1/services/aigc/multimodal-generation/generation';
 const DEVICE_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 function isUnset(value) {
@@ -304,7 +307,15 @@ export function parseVoiceConfig(env = {}) {
   const explicitEnabledRaw = readRawString(source, 'VOICE_ENABLED').trim();
   const explicitEnabled = explicitEnabledRaw === '' ? undefined : parseBooleanFlagEnv(source, 'VOICE_ENABLED', false);
 
-  const sharedProvider = parseEnumEnv(source, 'VOICE_PROVIDER', 'volcengine', ALLOWED_VOICE_PROVIDERS);
+  const sharedAppId = readRawString(source, 'VOICE_APP_ID').trim() || readRawString(source, 'VOLC_SPEECH_APP_ID').trim();
+  const sharedAccessKey = readRawString(source, 'VOICE_ACCESS_KEY').trim() || readRawString(source, 'VOLC_SPEECH_ACCESS_KEY').trim();
+  const dashscopeApiKey = readRawString(source, 'DASHSCOPE_API_KEY').trim();
+  const rawVoiceProvider = readRawString(source, 'VOICE_PROVIDER').trim();
+  const inferredDefaultProvider = !rawVoiceProvider && dashscopeApiKey && !sharedAppId && !sharedAccessKey
+    ? 'dashscope'
+    : 'volcengine';
+
+  const sharedProvider = parseEnumEnv(source, 'VOICE_PROVIDER', inferredDefaultProvider, ALLOWED_VOICE_PROVIDERS);
   const asrProviderRaw = readRawString(source, 'VOICE_ASR_PROVIDER').trim();
   const ttsProviderRaw = readRawString(source, 'VOICE_TTS_PROVIDER').trim();
   const asrProvider = parseEnumEnv(source, 'VOICE_ASR_PROVIDER', sharedProvider, ALLOWED_VOICE_PROVIDERS);
@@ -313,14 +324,27 @@ export function parseVoiceConfig(env = {}) {
   const sharedBaseUrl = parseUrlEnv(source, 'VOICE_BASE_URL', { required: false, protocols: ALLOWED_HTTP_PROTOCOLS, stripTrailingSlash: true });
   const asrBaseUrlRaw = parseUrlEnv(source, 'VOICE_ASR_BASE_URL', { required: false, protocols: ALLOWED_HTTP_PROTOCOLS, stripTrailingSlash: true });
   const ttsBaseUrlRaw = parseUrlEnv(source, 'VOICE_TTS_BASE_URL', { required: false, protocols: ALLOWED_HTTP_PROTOCOLS, stripTrailingSlash: true });
-  const asrBaseUrl = asrBaseUrlRaw || sharedBaseUrl || (asrProvider === 'volcengine' ? DEFAULT_VOLCENGINE_BASE_URL : '');
-  const ttsBaseUrl = ttsBaseUrlRaw || sharedBaseUrl || (ttsProvider === 'volcengine' ? DEFAULT_VOLCENGINE_BASE_URL : '');
+  const defaultBaseUrlFor = provider => (provider === 'volcengine'
+    ? DEFAULT_VOLCENGINE_BASE_URL
+    : provider === 'dashscope'
+      ? DEFAULT_DASHSCOPE_BASE_URL
+      : '');
+  const asrBaseUrl = asrBaseUrlRaw || sharedBaseUrl || defaultBaseUrlFor(asrProvider);
+  const ttsBaseUrl = ttsBaseUrlRaw || sharedBaseUrl || defaultBaseUrlFor(ttsProvider);
 
-  const asrPath = parseRelativePathEnv(source, 'VOICE_ASR_PATH', asrProvider === 'volcengine' ? DEFAULT_VOLCENGINE_ASR_PATH : '');
-  const ttsPath = parseRelativePathEnv(source, 'VOICE_TTS_PATH', ttsProvider === 'volcengine' ? DEFAULT_VOLCENGINE_TTS_PATH : '');
+  const defaultAsrPath = asrProvider === 'volcengine'
+    ? DEFAULT_VOLCENGINE_ASR_PATH
+    : asrProvider === 'dashscope'
+      ? DEFAULT_DASHSCOPE_ASR_PATH
+      : '';
+  const defaultTtsPath = ttsProvider === 'volcengine'
+    ? DEFAULT_VOLCENGINE_TTS_PATH
+    : ttsProvider === 'dashscope'
+      ? DEFAULT_DASHSCOPE_TTS_PATH
+      : '';
+  const asrPath = parseRelativePathEnv(source, 'VOICE_ASR_PATH', defaultAsrPath);
+  const ttsPath = parseRelativePathEnv(source, 'VOICE_TTS_PATH', defaultTtsPath);
 
-  const sharedAppId = readRawString(source, 'VOICE_APP_ID').trim() || readRawString(source, 'VOLC_SPEECH_APP_ID').trim();
-  const sharedAccessKey = readRawString(source, 'VOICE_ACCESS_KEY').trim() || readRawString(source, 'VOLC_SPEECH_ACCESS_KEY').trim();
   const asrAppId = readRawString(source, 'VOICE_ASR_APP_ID').trim() || sharedAppId;
   const asrAccessKey = readRawString(source, 'VOICE_ASR_ACCESS_KEY').trim() || sharedAccessKey;
   const ttsAppId = readRawString(source, 'VOICE_TTS_APP_ID').trim() || sharedAppId;
@@ -333,13 +357,19 @@ export function parseVoiceConfig(env = {}) {
   const sharedApiKey = readRawString(source, 'VOICE_API_KEY').trim();
   const asrApiKeyRaw = readRawString(source, 'VOICE_ASR_API_KEY').trim();
   const ttsApiKeyRaw = readRawString(source, 'VOICE_TTS_API_KEY').trim();
-  const asrApiKey = asrApiKeyRaw || sharedApiKey;
-  const ttsApiKey = ttsApiKeyRaw || sharedApiKey;
+  const asrApiKey = asrApiKeyRaw || sharedApiKey || (asrProvider === 'dashscope' ? dashscopeApiKey : '');
+  const ttsApiKey = ttsApiKeyRaw || sharedApiKey || (ttsProvider === 'dashscope' ? dashscopeApiKey : '');
 
   const asrModel = readRawString(source, 'VOICE_ASR_MODEL').trim();
   const ttsModel = readRawString(source, 'VOICE_TTS_MODEL').trim();
   const ttsVoice = readRawString(source, 'VOICE_TTS_VOICE').trim();
-  const ttsFormat = parseEnumEnv(source, 'VOICE_TTS_FORMAT', 'mp3', ALLOWED_VOICE_TTS_FORMATS);
+
+  const ttsFormatRaw = readRawString(source, 'VOICE_TTS_FORMAT').trim();
+  const defaultTtsFormat = ttsProvider === 'dashscope' ? 'wav' : 'mp3';
+  const ttsFormat = parseEnumEnv(source, 'VOICE_TTS_FORMAT', defaultTtsFormat, ALLOWED_VOICE_TTS_FORMATS);
+  if (ttsProvider === 'dashscope' && ttsFormatRaw && ttsFormat !== 'wav') {
+    throw new Error('阿里云百炼语音合成仅支持 wav 格式，请将 VOICE_TTS_FORMAT 设为 wav 或留空。');
+  }
   const asrMockText = readRawString(source, 'VOICE_ASR_MOCK_TEXT').trim();
 
   const asrTimeoutMs = parseVoiceIntEnv(source, 'VOICE_ASR_TIMEOUT_MS', 20000, 2000, 60000);
@@ -348,17 +378,28 @@ export function parseVoiceConfig(env = {}) {
   const ttsMaxChars = parseVoiceIntEnv(source, 'VOICE_TTS_MAX_CHARS', 400, 50, 1000);
   const asrConcurrency = parseVoiceIntEnv(source, 'VOICE_ASR_CONCURRENCY', 2, 1, 20);
   const ttsConcurrency = parseVoiceIntEnv(source, 'VOICE_TTS_CONCURRENCY', 4, 1, 40);
+  const ttsSpeed = parseNumberEnv(source, 'VOICE_TTS_SPEED', 1, 0.5, 2);
 
   let asrReady = false;
   let ttsReady = false;
 
   if (explicitEnabled !== false) {
     const hasSharedOpenAiInput = Boolean(sharedBaseUrl || sharedApiKey);
+    const hasSharedDashScopeInput = Boolean(rawVoiceProvider === 'dashscope' && (sharedBaseUrl || sharedApiKey || dashscopeApiKey));
 
     if (asrProvider === 'mock') {
       asrReady = true;
     } else if (asrProvider === 'volcengine') {
       asrReady = validateVolcengineChannel('语音识别', asrAppId, asrAccessKey, explicitEnabled === true && Boolean(asrProviderRaw));
+    } else if (asrProvider === 'dashscope') {
+      const asrSpecific = Boolean(asrBaseUrlRaw || asrApiKeyRaw || asrModel || (asrProviderRaw === 'dashscope' && Boolean(sharedApiKey || dashscopeApiKey)));
+      asrReady = Boolean(asrApiKey && asrModel);
+      if (!asrReady && (asrSpecific || (explicitEnabled === true && Boolean(asrProviderRaw)))) {
+        if (!asrApiKey) {
+          throw new Error('配置阿里云百炼语音识别时请设置 VOICE_ASR_API_KEY、VOICE_API_KEY 或 DASHSCOPE_API_KEY。');
+        }
+        throw new Error('配置阿里云百炼语音识别时请设置 VOICE_ASR_MODEL。');
+      }
     } else if (asrProvider === 'openai-compat') {
       const asrSpecific = Boolean(asrBaseUrlRaw || asrApiKeyRaw || asrModel || (asrProviderRaw === 'openai-compat' && hasSharedOpenAiInput));
       asrReady = Boolean(asrBaseUrl && asrApiKey && asrModel);
@@ -371,6 +412,18 @@ export function parseVoiceConfig(env = {}) {
       ttsReady = true;
     } else if (ttsProvider === 'volcengine') {
       ttsReady = validateVolcengineChannel('语音合成', ttsAppId, ttsAccessKey, explicitEnabled === true && Boolean(ttsProviderRaw));
+    } else if (ttsProvider === 'dashscope') {
+      const ttsSpecific = Boolean(ttsBaseUrlRaw || ttsApiKeyRaw || ttsModel || ttsVoice || (ttsProviderRaw === 'dashscope' && Boolean(sharedApiKey || dashscopeApiKey)));
+      ttsReady = Boolean(ttsApiKey && ttsModel && ttsVoice);
+      if (!ttsReady && (ttsSpecific || (explicitEnabled === true && Boolean(ttsProviderRaw)))) {
+        if (!ttsApiKey) {
+          throw new Error('配置阿里云百炼语音合成时请设置 VOICE_TTS_API_KEY、VOICE_API_KEY 或 DASHSCOPE_API_KEY。');
+        }
+        if (!ttsModel) {
+          throw new Error('配置阿里云百炼语音合成时请设置 VOICE_TTS_MODEL。');
+        }
+        throw new Error('配置阿里云百炼语音合成时请设置 VOICE_TTS_VOICE。');
+      }
     } else if (ttsProvider === 'openai-compat') {
       const ttsSpecific = Boolean(ttsBaseUrlRaw || ttsApiKeyRaw || ttsModel || ttsVoice || (ttsProviderRaw === 'openai-compat' && hasSharedOpenAiInput));
       ttsReady = Boolean(ttsBaseUrl && ttsApiKey && ttsModel);
@@ -379,12 +432,27 @@ export function parseVoiceConfig(env = {}) {
       }
     }
 
-    if (!asrReady && !ttsReady && (explicitEnabled === true || (hasSharedOpenAiInput && (asrProvider === 'openai-compat' || ttsProvider === 'openai-compat')))) {
+    if (!asrReady && !ttsReady && (explicitEnabled === true || hasSharedDashScopeInput || (hasSharedOpenAiInput && (asrProvider === 'openai-compat' || ttsProvider === 'openai-compat')))) {
       if (asrProvider === 'openai-compat') {
         throwMissingOpenAiEnv('语音识别', asrBaseUrl, asrApiKey, asrModel, 'VOICE_ASR_BASE_URL', 'VOICE_ASR_API_KEY', 'VOICE_ASR_MODEL');
       }
       if (ttsProvider === 'openai-compat') {
         throwMissingOpenAiEnv('语音合成', ttsBaseUrl, ttsApiKey, ttsModel, 'VOICE_TTS_BASE_URL', 'VOICE_TTS_API_KEY', 'VOICE_TTS_MODEL');
+      }
+      if (asrProvider === 'dashscope') {
+        if (!asrApiKey) {
+          throw new Error('启用阿里云百炼语音识别时请设置 VOICE_API_KEY 或 DASHSCOPE_API_KEY。');
+        }
+        throw new Error('启用阿里云百炼语音功能时请在 .env 中配置 VOICE_ASR_MODEL 或 VOICE_TTS_MODEL。');
+      }
+      if (ttsProvider === 'dashscope') {
+        if (!ttsApiKey) {
+          throw new Error('启用阿里云百炼语音合成时请设置 VOICE_API_KEY 或 DASHSCOPE_API_KEY。');
+        }
+        if (!ttsModel) {
+          throw new Error('启用阿里云百炼语音合成时请在 .env 中配置 VOICE_TTS_MODEL。');
+        }
+        throw new Error('启用阿里云百炼语音合成时请在 .env 中配置 VOICE_TTS_VOICE。');
       }
       if (asrProvider === 'volcengine') {
         validateVolcengineChannel('语音识别', asrAppId, asrAccessKey, true);
@@ -432,7 +500,8 @@ export function parseVoiceConfig(env = {}) {
       format: ttsFormat,
       timeoutMs: ttsTimeoutMs,
       maxChars: ttsMaxChars,
-      concurrency: ttsConcurrency
+      concurrency: ttsConcurrency,
+      speed: ttsSpeed
     }
   };
 }
